@@ -736,3 +736,58 @@ class TestQuarantineURL:
             "quarantine 之后的跨存档矛盾不该再冒头："
             + "; ".join(f.detail for f in contradicted_after)
         )
+
+
+class TestFailClosedDrift:
+    """H-42：空 ``user_prompt`` 从「降级仍出样本」改成「不出样本」之后，
+    盘上的旧产物会被训练侧直读 ⇒ 门禁必须**看得见**它们。
+
+    ⚠️ 这里测的是「报了没有」，不是「修了没有」——处置权留给人。
+    """
+
+    def _p2(self, root, sid, user_prompt):
+        d = root / "samples"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{sid}.json").write_text(json.dumps(
+            {"sample_id": sid, "six": {"user_prompt": user_prompt}},
+            ensure_ascii=False), encoding="utf-8")
+
+    def _meta(self, root, sid, degraded):
+        d = root / "views"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / f"{sid}_meta.json").write_text(json.dumps(
+            {"sample_id": sid, "degraded_from": degraded},
+            ensure_ascii=False), encoding="utf-8")
+
+    def test_空user的P2与旧记号的P3都被报出(self, tmp_path):
+        self._p2(tmp_path, "T001__a", "")
+        self._meta(tmp_path, "T001__a", ["user_prompt"])
+        notes = integrity._failclosed_drift_notes(tmp_path)
+        assert any("P2 样本的 user_prompt 为空" in n for n in notes)
+        assert any("P3 视图缺用户轮次" in n for n in notes)
+        # 有 User_prompt 的**不该**误报
+        self._p2(tmp_path, "T001__b", "给我个能看正片的")
+        self._meta(tmp_path, "T001__b", [])
+        assert len(integrity._failclosed_drift_notes(tmp_path)) == 2
+
+    def test_新记号不再算旧(self, tmp_path):
+        """改名后的 ``user_prompt_unavailable`` 是**新渲染**，不算漂移。"""
+        self._meta(tmp_path, "T001__c", ["user_prompt_unavailable"])
+        notes = integrity._failclosed_drift_notes(tmp_path)
+        assert not any("P3 视图缺用户轮次" in n for n in notes)
+
+    def test_标记漏了要报(self, tmp_path):
+        """P2 缺用户轮次、P3 却一个标记都没有 ⇒ 训练侧按标记过滤**会漏掉它**。
+        这正是「漏一处就漏一条」那种情形，必须单独报出来。"""
+        self._p2(tmp_path, "T001__d", "")
+        self._meta(tmp_path, "T001__d", [])
+        notes = integrity._failclosed_drift_notes(tmp_path)
+        assert any("标记漏了" in n for n in notes)
+
+    def test_有note时不得打印全部通过(self, tmp_path):
+        """空跑「全部通过」会把 note 一起吞掉——门禁查了却看不见。"""
+        self._p2(tmp_path, "T001__e", "")
+        self._meta(tmp_path, "T001__e", ["user_prompt"])
+        text = integrity.format_report(integrity.check_root(tmp_path))
+        assert "全部通过" not in text
+        assert "fail-closed" in text

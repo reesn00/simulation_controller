@@ -449,6 +449,12 @@ class TestDegradedMarkers:
             assert "steps" not in s.degraded_from
 
     def test_缺用户轮次要留痕(self, tmp_path):
+        """P2 侧对同一缺口**不出样本**（见 test_builder 的
+        ``test_缺用户轮次不出样本``）。切条层仍如实记下缺了哪一件——
+        P2 的 ``degraded_from`` 词表由契约测试
+        ``tests/contract/test_p2_contract.py`` 盯住（与 integrity 同码），
+        这里**不改词**；「不可用」这层结论由 builder 的门禁与
+        T 视图的 ``user_prompt_unavailable`` 说出。"""
         arc = _arc()
         arc.pop("user_prompt")
         assert (

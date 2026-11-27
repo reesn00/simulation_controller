@@ -1396,7 +1396,7 @@ class Test缺件与来源:
         }]
         archive = _archive(user_prompt="", search_steps=[], visits=visits)
         degraded = task_view.to_task_meta(archive)["degraded_from"]
-        for mark in ("user_prompt", "steps", "body_preview_only",
+        for mark in ("user_prompt_unavailable", "steps", "body_preview_only",
                      "outcome_missing"):
             assert mark in degraded, f"缺件 {mark} 没被记下来：{degraded}"
         # 去重（两个 unit 都缺 steps 也只出现一次）

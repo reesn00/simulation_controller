@@ -775,6 +775,35 @@ async def _run_manual(args: argparse.Namespace) -> int:
               f"要么 --title <作品名>（可重复），要么 --plan <plan.json>。")
         return 2
 
+    # ── **agent 模式缺用户原话 ⇒ 当场退**（A，H-42，2026-11-27）──────
+    # 手工路径没有 persona，``user_prompt`` 恒为空串（见下方 ``orch.run``
+    # 调用处的注释）。这在 scripted 模式只是「少一件」，在 **agent 模式**
+    # 却是**产出不可用**：agent 的任务指令由用户诉求驱动，没有诉求这条
+    # 轨迹学的是「没人问也自己去搜片名」，而 system prompt 又写着
+    # 「拿到用户的诉求」⇒ 上下文自相矛盾。
+    #
+    # ⚠️ **在这里挡，不在组装期挡**：组装期的门禁（``builder`` 的
+    # ``user_prompt_missing``）只管「不进训练集」，而那时候**浏览器已经
+    # 跑完了**——每条手工 agent 轨迹都要白跑一遍才发现。与 ``--title``
+    # 缺省即报错同一条纪律：**开浏览器之前**把配置错挡掉。
+    #
+    # ⚠️ **不拿 title 补**：补出来的是用户没说过的话（persona 的指代
+    # 方式正是要测的偏差）⇒ 伪造用户轮次，比缺更坏。
+    mode_hint = getattr(args, "executor_mode", None)
+    if mode_hint is None:
+        try:
+            mode_hint = configured_mode()
+        except ValueError:
+            mode_hint = None      # 坏值交给 _resolve_executor 报（它口径更全）
+    if mode_hint == AGENT and not str(getattr(args, "user_prompt", "") or "").strip():
+        print(f"[FAIL] agent 模式下缺用户原话（--user-prompt 为空）。"
+              f"手工路径没有 persona 渲染的提问 ⇒ ``user_prompt`` 会写成"
+              f"空串 ⇒ P2/T 的六件套第 ③ 件恒空，而这次**浏览器已经白跑**。"
+              f"agent 轨迹必须由用户诉求驱动：要么走 ``gen`` 出计划再 "
+              f"``--plan``，要么显式给 ``--user-prompt <用户原话>``。"
+              f"（不拿 --title 补——那句是用户没说过的话。H-42）")
+        return 2
+
     kind = getattr(args, "driver", DEFAULT_KIND)
     # **缺件即报错，不猜**（与 ``OBSCURA_EXE`` 同一条纪律）：执行层的依赖
     # 不在 ⇒ 整批都跑不成。而逐条失败只会刷一屏 ImportError，
@@ -881,9 +910,14 @@ async def _run_manual(args: argparse.Namespace) -> int:
                                     agent_backend=agent_backend)
                 print(f"\n[{args.task_id}] {title}")
                 try:
-                    # 不传 user_prompt：手工路径没有 persona 渲染的提问，
-                    # 存档里留空串（含义与 provenance 空 dict 相同）。
-                    rec = await orch.run(args.task_id, title)
+                    # 手工路径**默认**没有 persona 渲染的提问 ⇒ 留空串
+                    # （含义与 provenance 空 dict 相同）。⚠️ 但 agent 模式
+                    # 下空串是**产出不可用**，已在入口处挡掉（H-42）——
+                    # 这里只有显式给了 ``--user-prompt`` 才会有值。
+                    rec = await orch.run(
+                        args.task_id, title,
+                        user_prompt=str(getattr(args, "user_prompt", "") or ""),
+                    )
                 except DriverSessionError as exc:
                     # ⚠️ **执行层故障**（2026-11-11，all80 事故 P0-1）：
                     # 坏的是我们这一侧 ⇒ 这一条**没跑成** ⇒ 不落盘 + 退出码非 0。
@@ -3687,6 +3721,15 @@ def cmd_build(args: argparse.Namespace) -> int:
             # 补救命令也不同（前者 --include-legacy，后者 --rationale-era）。
             print(f"  旧面未重渲染 {rep.total_legacy_skipped} 条"
                   f"（旧面只读存量，默认不重建；按需重建加 --include-legacy）")
+        if rep.total_user_prompt_missing:
+            # ⚠️ **缺用户轮次 ⇒ 不出样本**（fail-closed，2026-11-27）。
+            # 独立一行：与上面「降级 N 条」是**两种结论**——降级是缺件仍
+            # 可用，这里是缺件且不可用。合并成一栏会把「被挡掉多少」
+            # 读成「有多少是降级的」。处置：重采那条并带上用户原话。
+            print(f"  ⚠️ 缺用户轮次 {rep.total_user_prompt_missing} 条"
+                  f"（user_prompt 为空）——**不出样本、不进训练集**；"
+                  f"手工路径不产生用户原话，用 gen 出的计划跑，"
+                  f"或显式给 --user-prompt")
         if rep.total_judgement_untrusted:
             # ⚠️ **判分不可信（H-31）**：LLM 熔断 ⇒ 判断点全程 fail-closed
             # ⇒ 那几条的分支不是站点的性质 ⇒ **不出样本**。
@@ -5066,6 +5109,12 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--title", action="append",
                      help="作品名，可重复。**不给即报错**——task-id 是编号不是片名，"
                           "拿它顶替会搜到编号里的词并产出整批假负样本")
+    run.add_argument("--user-prompt", default="",
+                     help="用户开口的那句原话（P2 六件套第 ③ 件）。"
+                          "**agent 模式下不给即报错**（H-42）——手工路径没有 "
+                          "persona 渲染的提问，空 user_prompt 的轨迹不进训练集；"
+                          "正常走 gen 出的计划，这里只给调试/单测用。"
+                          "⚠️ 不拿 --title 顶替：那句是用户没说过的话")
     run.add_argument("--engine", default=search_step.DEFAULT_ENGINE)
     run.add_argument("--max-candidates", type=int, default=20)
     run.add_argument("--max-chars", type=int, default=DEFAULT_MAX_CHARS)

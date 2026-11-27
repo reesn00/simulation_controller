@@ -176,6 +176,12 @@ class ArchiveBuildResult:
     #: ``skipped``：处置不同（修好后端重跑，而不是重渲染这条），
     #: 而且它**不是「这条切不出来」**——P1 证据原样在盘上。
     judgement_untrusted: bool = False
+    #: **缺用户轮次 ⇒ 不出样本**（fail-closed，2026-11-27）。单列而不是混进
+    #: ``skipped``：处置不同（要重采/重生成带 ``user_prompt`` 的那条，而
+    #: 不是重渲染），且它**不是「这条切不出来」**——P1 证据原样在盘上。
+    #: ⚠️ 与 ``degraded`` 分开印：降级是「缺件但仍可用」，这里是「缺件且
+    #: 不可用」，合并成一行会把两种结论读成一种。
+    user_prompt_missing: int = 0
     #: **本轮该产出**的样本 id（通过了口径筛选 + 交付面）。
     #:
     #: ⚠️ **是「该产出」不是「写出了」**：默认不覆盖时已存在的文件是
@@ -211,6 +217,11 @@ class BuildReport:
     #: 单列一行：它与「切不出轨迹」「被反爬拦」是三件事，
     #: 处置各不相同（修后端重跑 / 补数据 / 换引擎加间隔）。
     total_judgement_untrusted: int = 0
+    #: **缺用户轮次而没出样本的总条数**（fail-closed，2026-11-27）。
+    #: 必须是报表上的**独立一行**：它与「降级 N 条」是两种结论
+    #: （不可用 vs 缺件仍可用），融合成一栏就把「这批语料被挡掉多少」
+    #: 读成「这批语料有多少是降级的」。
+    total_user_prompt_missing: int = 0
     #: **语义渲染的观察条数**（H-41 阶段 2）：真走了语义渲染的条数。
     total_semantic_observations: int = 0
     #: **语义渲染回退的条数**（H-41 阶段 2）：请求了语义模式但**回退
@@ -545,6 +556,7 @@ def build_from_archive(
     neg = 0
     era_skipped = 0
     legacy_skipped = 0
+    user_prompt_missing = 0
     #: **本轮该产出**的样本 id（H-33 清点用）。见
     #: :attr:`ArchiveBuildResult.produced_ids` 的口径说明。
     produced: list[str] = []
@@ -572,6 +584,20 @@ def build_from_archive(
             skipped.append(
                 f"{s.sample_id} (旧面 {s.tool_surface}：{pool.LEGACY_SKIP_REASON})"
             )
+            continue
+        # ── **缺用户轮次 ⇒ 不出样本**（fail-closed，2026-11-27）──────
+        # 没有用户开口那句，六件套第 ③ 件就是空的，而 system prompt 写着
+        # 「拿到用户的诉求」⇒ 上下文自相矛盾：模型学到的是「在没有任何
+        # 诉求的情况下自己去搜片名」。这不是「缺件但仍可用」，是**这条
+        # 轨迹不该进训练集**——所以它**不**进 ``produced``（清点交付目录
+        # 时它的旧产物该被移走，而不是按「本轮该产出」留下）。
+        #
+        # ⚠️ **不能拿 title 补**：补出来的那句是**用户没说过的话**，
+        # 而 persona 的指代方式正是要测的偏差（persona/renderer.py「核心
+        # 要求必须用 initial_request」）⇒ 补 = 伪造用户轮次。
+        if not str(s.user_prompt or "").strip():
+            user_prompt_missing += 1
+            skipped.append(f"{s.sample_id} (缺用户轮次 user_prompt：不出样本)")
             continue
         # 过了口径筛选 + 交付面 ⇒ **本轮该产出**这条（哪怕这次没写盘——
         # 默认不覆盖时它已经躺在目录里，那不叫「没产出」，叫「跳过」）。
@@ -608,6 +634,7 @@ def build_from_archive(
         excluded_units=len(split.excluded),
         excluded_detail=split.excluded,
         judgement_untrusted=bool(getattr(split, "judgement_untrusted", False)),
+        user_prompt_missing=user_prompt_missing,
         legacy_skipped=legacy_skipped,
         produced_ids=tuple(produced),
         semantic_observations=semantic_observations,
@@ -714,6 +741,7 @@ def build_all(
     #: **判分不可信的存档数**（2026-11-11，H-31）。它们**不出样本**，
     #: 但必须**报出来**——静默少产出会被读成「这批素材差」。
     total_judgement_untrusted = 0
+    total_user_prompt_missing = 0
     #: **语义渲染的记账**（H-41 阶段 2）：真走了语义渲染的观察条数 与
     #: **回退了规则裁剪**的条数。⚠️ 分两笔——回退后的产物与 ``capped``
     #: 逐字一致，混在一起就看不出「语义渲染到底跑没跑通」。
@@ -764,6 +792,7 @@ def build_all(
         total_excluded_units += res.excluded_units
         total_legacy_skipped += res.legacy_skipped
         total_judgement_untrusted += int(res.judgement_untrusted)
+        total_user_prompt_missing += res.user_prompt_missing
         total_semantic_observations += res.semantic_observations
         total_semantic_fallbacks += res.semantic_fallbacks
 
@@ -827,6 +856,7 @@ def build_all(
         total_excluded_units=total_excluded_units,
         total_legacy_skipped=total_legacy_skipped,
         total_judgement_untrusted=total_judgement_untrusted,
+        total_user_prompt_missing=total_user_prompt_missing,
         total_semantic_observations=total_semantic_observations,
         total_semantic_fallbacks=total_semantic_fallbacks,
         sweep=sweep,

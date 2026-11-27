@@ -924,7 +924,12 @@ def _task_sample_ids(archive: Mapping[str, Any]) -> list[str]:
 #: 的 per-unit 词表同款**（契约文档 T 第 261 行），只是 T 取整条任务的并集。
 #: T 不 import schema（纪律），词表在这里自己声明；同步由契约测试盯住。
 _TASK_DEGRADED_VOCAB: tuple[str, ...] = (
-    "user_prompt",
+    # ⚠️ **改名了**（2026-11-27）：P2 侧同一缺口已从「降级」升级为
+    # 「fail-closed 不出样本」（``builder._build_one_archive``），而 T
+    # 视图仍会渲染 —— 记号必须说清它是**不可用**，不是「缺件但仍可用」。
+    # 留在 ``degraded_from`` 里而不另开字段，是因为读的人只需要一个
+    # 可过滤的键；但名字不许骗人。
+    "user_prompt_unavailable",
     "run_config",
     "steps",
     "no_body",
@@ -996,7 +1001,7 @@ def _task_degraded_from(archive: Mapping[str, Any]) -> list[str]:
     """
     found: set[str] = set()
     if not archive.get("user_prompt"):
-        found.add("user_prompt")
+        found.add("user_prompt_unavailable")
     if not archive.get("run_config"):
         found.add("run_config")
 

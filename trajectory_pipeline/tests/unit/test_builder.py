@@ -122,6 +122,33 @@ class Test落盘形状:
         assert sample["six"]["user_prompt"] == "有没有能看正片的 给个链接呗"
         assert "功夫" in sample["six"]["observations"][0]["body_text"]
 
+    def test_缺用户轮次不出样本(self, tmp_path):
+        """**fail-closed**（2026-11-27）：没有用户开口那句 ⇒ 不出 P2。
+
+        手工路径（``run --task-id/--title``）不产生用户原话，存档里
+        ``user_prompt`` 是空串。这样的轨迹若照常出样本，模型学到的是
+        「在没有任何诉求的情况下自己去搜片名」——而 system prompt 写着
+        「拿到用户的诉求」⇒ 上下文自相矛盾。
+
+        ⚠️ 不许拿 ``title`` 补：补出来的是用户没说过的话，而 persona 的
+        指代方式正是要测的偏差。
+        """
+        src = _write(tmp_path, _arc(user_prompt=""))
+        res = builder.build_from_archive(src, root=tmp_path, overwrite=True)
+        assert res.written == 0
+        assert res.user_prompt_missing == 1
+        # 落盘目录为空——不是「写了但标了降级」
+        assert not list(builder.samples_dir(tmp_path).glob("*.json"))
+        # 与「降级」分开记账：它不是「缺件但仍可用」
+        assert any("user_prompt" in s for s in res.skipped)
+
+    def test_缺用户轮次不计入本轮名单(self, tmp_path):
+        """**被挡掉的样本不是「本轮该产出」**：否则 H-33 清点交付目录时
+        会按名单把它当作新产物留下，而它恰恰是**不该在交付目录里**的那条。"""
+        src = _write(tmp_path, _arc(user_prompt=""))
+        res = builder.build_from_archive(src, root=tmp_path, overwrite=True)
+        assert res.produced_ids == ()
+
 
 class Test原子写:
     def test_落盘不留_tmp(self, tmp_path):

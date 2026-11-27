@@ -631,6 +631,83 @@ def _examples(ids: Iterable[str], limit: int = 3) -> str:
     return head + ("…" if len(ordered) > limit else "")
 
 
+def _failclosed_drift_notes(base: Path) -> list[str]:
+    """**fail-closed 口径漂移**体检（H-42，2026-11-27）。
+
+    组装层对空 ``user_prompt`` 的态度**变过**：旧批次把它记成「降级但仍可用」
+    并照常出样本；新批次**不出样本**。于是盘上会出现两类**在报告上长得
+    一样的陈旧产物**，而训练侧（``storage.read_p3``）按 id 直读目录、
+    不问 P2 在不在 ⇒ **它们照样会进 SFT 语料**：
+
+    1. **P2 样本**还在，而按今天的门禁它**不该出**（``user_prompt`` 空）
+       ⇒ 重跑 ``cli build`` 会把它移进 ``quarantine/``；
+    2. **P3 视图**的 ``meta.degraded_from`` 里**只有旧记号** ``user_prompt``
+       （已改名 ``user_prompt_unavailable``）⇒ 视图是旧渲染，没跟上。
+
+    ⚠️ **只报，不改**：处置权留给人（移走 / 用新代码重建），与本节其余
+    检查同一条纪律。⚠️ 记号**按语义查**（``degraded_from`` 里有没有
+    ``user_prompt*``），不拿整份 JSON 的字面搜——``system_prompt`` 子串
+    会误命中。
+
+    Returns:
+        提示行（空 = 没有这类陈旧产物）。
+    """
+    samples_dir = base / "samples"
+    views_dir = base / "views"
+    notes: list[str] = []
+
+    stale_p2: set[str] = set()
+    if samples_dir.is_dir():
+        for p in samples_dir.glob("*.json"):
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            six = data.get("six") or {}
+            if isinstance(six, dict) and not str(six.get("user_prompt") or "").strip():
+                stale_p2.add(p.stem)
+    if stale_p2:
+        notes.append(
+            f"fail-closed 口径漂移：**{len(stale_p2)} 份 P2 样本的 user_prompt 为空**"
+            f"（{_examples(stale_p2)}）——按今天的门禁它们**不该出样本**（H-42），"
+            f"却被训练侧直读；重跑 ``cli build`` 进 ``quarantine/``"
+        )
+
+    stale_p3: set[str] = set()
+    missing_mark: set[str] = set()
+    if views_dir.is_dir():
+        for p in views_dir.glob("*_meta.json"):
+            try:
+                meta = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            sid = p.name[: -len("_meta.json")]
+            deg = [str(x) for x in (meta.get("degraded_from") or ())]
+            # ⚠️ **按旧记号的精确名比，不用前缀**：新记号
+            # ``user_prompt_unavailable`` 同样以 ``user_prompt`` 开头——
+            # 用 ``startswith`` 会把**已经重建过的新视图**也报成漂移。
+            if "user_prompt" in deg:
+                stale_p3.add(sid)
+            elif sid in stale_p2:
+                # P2 侧已判「缺用户轮次」，视图侧**一个字都没记** ⇒ 标记漏了。
+                # 这正是「漏一处就漏一条」那种情形，必须报出来。
+                missing_mark.add(sid)
+    if stale_p3:
+        notes.append(
+            f"fail-closed 口径漂移：**{len(stale_p3)} 份 P3 视图缺用户轮次**"
+            f"（{_examples(stale_p3)}）——``degraded_from`` 里还是旧记号 "
+            f"``user_prompt``；视图能被读到，但**不该进训练集**，"
+            f"训练侧请按 ``user_prompt*`` 前缀过滤（H-42）"
+        )
+    if missing_mark:
+        notes.append(
+            f"⚠️ **标记漏了** {len(missing_mark)} 份（{_examples(missing_mark)}）："
+            f"P2 侧已判「缺用户轮次」，P3 ``meta.degraded_from`` 却**没有任何标记**"
+            f"⇒ 训练侧按标记过滤**会漏掉这几条**——重跑 ``cli build --stage p3``"
+        )
+    return notes
+
+
 def _delivery_composition_notes(base: Path) -> list[str]:
     """派生产物目录的**构成**体检：P2 / P3 / T 三件套的口径是否归一。
 
@@ -719,6 +796,9 @@ def check_root(root: Path | str | None = None) -> IntegrityReport:
     # 派生产物目录的构成体检（H-33）：存档体检**看不见**交付目录里的残留
     # ⇒ 这里补一条，只报差集，不判对错。
     notes.extend(_delivery_composition_notes(base))
+    # fail-closed 口径漂移（H-42）：旧批次「缺用户轮次仍出样本」的产物
+    # 与「标记漏了」的视图——两种都会被训练侧直读。
+    notes.extend(_failclosed_drift_notes(base))
     return IntegrityReport(tuple(reports), tuple(notes), conflicts)
 
 
@@ -759,7 +839,7 @@ def format_report(report: IntegrityReport) -> str:
                  f"outcome {sum(a.outcomes for a in report.archives)}，"
                  f"真负样本 {sum(a.negatives for a in report.archives)}")
 
-    if not own and not report.pool_findings:
+    if not own and not report.pool_findings and not report.notes:
         lines.append("\n✓ 全部通过")
         return "\n".join(lines)
 
