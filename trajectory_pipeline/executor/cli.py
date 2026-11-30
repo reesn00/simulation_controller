@@ -1713,7 +1713,7 @@ async def _after_action_snapshot(
     由调用方打出「标题为空」的提示。**不猜、不编标题、不反复等下去。**
 
     这条对整条链的影响不止冒烟：动作之后立刻 ``interactive()`` 会枚举到**旧页**，
-    于是下一步拿着旧页的名字去动作——症状见[02-避坑指南 §8.8](../docs/02-避坑指南.md)。
+    于是下一步拿着旧页的名字去动作。
     """
     last = await driver.snapshot(max_chars=1)
     reads = 1

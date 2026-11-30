@@ -170,7 +170,7 @@ class Test两个驱动共用同一段JS:
 
     def test_共享JS是JSON字符串输出(self):
         """obscura 的 ``browser_evaluate`` 返回 JS 值的 ``toString()``——
-        对象会变成 ``[object Object]``（tools.md 记过）。
+        对象会变成 ``[object Object]``。
         所以共享口径**必须**自己 ``JSON.stringify``。"""
         assert "JSON.stringify" in SHARED_DOM_JS
         assert "pairs" in SHARED_DOM_JS

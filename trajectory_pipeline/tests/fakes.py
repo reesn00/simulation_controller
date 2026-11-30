@@ -11,7 +11,7 @@
 回一个真实 ref，没有就回 ``null``。契约测试（七不变式）验的是
 :class:`~trajectory_pipeline.perception.llm_perceptor.LLMPerceptor`
 的**代码层守卫**——采集预检、ref 白名单、fail-closed——而 LLM 的语义
-能力是另一件事，只能靠真实验证测（见 ``docs/02-避坑指南.md``）。
+能力是另一件事，只能靠真实验证测。
 若 fake 随机乱答，契约测试就变成测「LLM 版能不能处理乱答」，
 与七不变式无关，且会掩盖真正要测的东西。
 

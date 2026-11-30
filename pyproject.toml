@@ -44,7 +44,6 @@ dev = [
     "pytest-socket>=0.7",
     # ⚠️ **当前没有任何代码 import 它**——2026-10-21 起那两份人工复核工作单
     # （23/254 条 xlsx）已被删除，读它们的两组测试同步清退了 11 条
-    # （见 docs/计划进展/09-门禁与纪律域.md §xlsx 测试清退）。
     # 保留在 dev 组只为下一轮人工复核导出新工作单时直接用（31 条
     # flagged_mismatch 仍待人工）。生产代码从不用它，故不进主依赖。
     # ⚠️ 它此前一直是「本机手装、未声明」的状态——2026-10-20 声明 camoufox 后
@@ -55,7 +54,7 @@ dev = [
 [project.optional-dependencies]
 # v1 归档代码（archive/v1/）手动运行所需；主环境默认不装（uv sync --extra legacy）。
 # ⚠️ **cloverlabs-camoufox 只服务 v1 冻结树**——生产链的执行层是 camofox
-# （2026-10-26 owner 裁定，见 docs/设计方案/21-camofox-browser执行层接入方案.md）。
+# （2026-10-26 owner 裁定）。
 # ⚠️ 它**抢 import 名** `camoufox` ⇒ **别在装了本 extra 的环境里跑生产链**：
 # 那个名字会指向 cloverlabs 的包，而生产链已经不 import 它了（但会让人以为
 # 「camoufox 还在」）。

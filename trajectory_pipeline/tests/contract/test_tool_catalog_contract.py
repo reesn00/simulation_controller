@@ -587,7 +587,7 @@ class Test与执行端对齐:
 
     def test_不混写v1独占形态(self):
         """v1 的 ``browser``（Browser SDK 代码）与 v2 的 ``PageDriver`` 原语
-        没有任何对应关系——两套不混写（docs/tools.md 末节）。"""
+        没有任何对应关系——两套不混写。"""
         for surface in SURFACES:
             assert "browser" not in toolcatalog.visible_names(surface)
 

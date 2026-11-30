@@ -148,7 +148,7 @@ SHARED_NAME_LIMIT = 120
 #:     {"nodes": 候选总数, "hidden": 不可见被跳过数, "pairs": [[role, name], …]}
 #:
 #: 用 ``JSON.stringify`` 是**必须的**：obscura 的 ``browser_evaluate`` 返回
-#: JS 值的 ``toString()``，对象会变成 ``[object Object]``（tools.md 记过）。
+#: JS 值的 ``toString()``，对象会变成 ``[object Object]``。
 SHARED_DOM_JS = r"""
 (function () {
   var SELECTOR = "a[href],button,input,select,textarea,summary,"

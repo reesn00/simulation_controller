@@ -25,7 +25,7 @@
   —— W3。**混合体不是纯 LLM**：确定性事实优先（存在性不问模型）、
   采集充分性在代码层预检（问模型**之前**）、ref 白名单校验。
   三条都是实测逼出来的，最贵的一条见
-  ``docs/02-避坑指南.md §5.5``：**模型不会替你 fail-closed**。
+  **模型不会替你 fail-closed**。
 - :mod:`~trajectory_pipeline.perception.factory` —— 注入与灰度。
   灰度**只在构造期**，不做运行期切换（理由见该模块 docstring）。
 
