@@ -632,7 +632,7 @@ def _examples(ids: Iterable[str], limit: int = 3) -> str:
 
 
 def _failclosed_drift_notes(base: Path) -> list[str]:
-    """**fail-closed 口径漂移**体检（H-42，2026-11-27）。
+    """**fail-closed 口径漂移**体检（H-57，2026-11-27）。
 
     组装层对空 ``user_prompt`` 的态度**变过**：旧批次把它记成「降级但仍可用」
     并照常出样本；新批次**不出样本**。于是盘上会出现两类**在报告上长得
@@ -669,7 +669,7 @@ def _failclosed_drift_notes(base: Path) -> list[str]:
     if stale_p2:
         notes.append(
             f"fail-closed 口径漂移：**{len(stale_p2)} 份 P2 样本的 user_prompt 为空**"
-            f"（{_examples(stale_p2)}）——按今天的门禁它们**不该出样本**（H-42），"
+            f"（{_examples(stale_p2)}）——按今天的门禁它们**不该出样本**（H-57），"
             f"却被训练侧直读；重跑 ``cli build`` 进 ``quarantine/``"
         )
 
@@ -697,7 +697,7 @@ def _failclosed_drift_notes(base: Path) -> list[str]:
             f"fail-closed 口径漂移：**{len(stale_p3)} 份 P3 视图缺用户轮次**"
             f"（{_examples(stale_p3)}）——``degraded_from`` 里还是旧记号 "
             f"``user_prompt``；视图能被读到，但**不该进训练集**，"
-            f"训练侧请按 ``user_prompt*`` 前缀过滤（H-42）"
+            f"训练侧请按 ``user_prompt*`` 前缀过滤（H-57）"
         )
     if missing_mark:
         notes.append(
@@ -796,7 +796,7 @@ def check_root(root: Path | str | None = None) -> IntegrityReport:
     # 派生产物目录的构成体检（H-33）：存档体检**看不见**交付目录里的残留
     # ⇒ 这里补一条，只报差集，不判对错。
     notes.extend(_delivery_composition_notes(base))
-    # fail-closed 口径漂移（H-42）：旧批次「缺用户轮次仍出样本」的产物
+    # fail-closed 口径漂移（H-57）：旧批次「缺用户轮次仍出样本」的产物
     # 与「标记漏了」的视图——两种都会被训练侧直读。
     notes.extend(_failclosed_drift_notes(base))
     return IntegrityReport(tuple(reports), tuple(notes), conflicts)

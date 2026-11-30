@@ -775,7 +775,7 @@ async def _run_manual(args: argparse.Namespace) -> int:
               f"要么 --title <作品名>（可重复），要么 --plan <plan.json>。")
         return 2
 
-    # ── **agent 模式缺用户原话 ⇒ 当场退**（A，H-42，2026-11-27）──────
+    # ── **agent 模式缺用户原话 ⇒ 当场退**（A，H-57，2026-11-27）──────
     # 手工路径没有 persona，``user_prompt`` 恒为空串（见下方 ``orch.run``
     # 调用处的注释）。这在 scripted 模式只是「少一件」，在 **agent 模式**
     # 却是**产出不可用**：agent 的任务指令由用户诉求驱动，没有诉求这条
@@ -801,7 +801,7 @@ async def _run_manual(args: argparse.Namespace) -> int:
               f"空串 ⇒ P2/T 的六件套第 ③ 件恒空，而这次**浏览器已经白跑**。"
               f"agent 轨迹必须由用户诉求驱动：要么走 ``gen`` 出计划再 "
               f"``--plan``，要么显式给 ``--user-prompt <用户原话>``。"
-              f"（不拿 --title 补——那句是用户没说过的话。H-42）")
+              f"（不拿 --title 补——那句是用户没说过的话。H-57）")
         return 2
 
     kind = getattr(args, "driver", DEFAULT_KIND)
@@ -912,7 +912,7 @@ async def _run_manual(args: argparse.Namespace) -> int:
                 try:
                     # 手工路径**默认**没有 persona 渲染的提问 ⇒ 留空串
                     # （含义与 provenance 空 dict 相同）。⚠️ 但 agent 模式
-                    # 下空串是**产出不可用**，已在入口处挡掉（H-42）——
+                    # 下空串是**产出不可用**，已在入口处挡掉（H-57）——
                     # 这里只有显式给了 ``--user-prompt`` 才会有值。
                     rec = await orch.run(
                         args.task_id, title,
@@ -5111,7 +5111,7 @@ def build_parser() -> argparse.ArgumentParser:
                           "拿它顶替会搜到编号里的词并产出整批假负样本")
     run.add_argument("--user-prompt", default="",
                      help="用户开口的那句原话（P2 六件套第 ③ 件）。"
-                          "**agent 模式下不给即报错**（H-42）——手工路径没有 "
+                          "**agent 模式下不给即报错**（H-57）——手工路径没有 "
                           "persona 渲染的提问，空 user_prompt 的轨迹不进训练集；"
                           "正常走 gen 出的计划，这里只给调试/单测用。"
                           "⚠️ 不拿 --title 顶替：那句是用户没说过的话")

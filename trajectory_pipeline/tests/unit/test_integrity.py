@@ -739,7 +739,7 @@ class TestQuarantineURL:
 
 
 class TestFailClosedDrift:
-    """H-42：空 ``user_prompt`` 从「降级仍出样本」改成「不出样本」之后，
+    """H-57：空 ``user_prompt`` 从「降级仍出样本」改成「不出样本」之后，
     盘上的旧产物会被训练侧直读 ⇒ 门禁必须**看得见**它们。
 
     ⚠️ 这里测的是「报了没有」，不是「修了没有」——处置权留给人。

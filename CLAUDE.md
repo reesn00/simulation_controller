@@ -50,7 +50,7 @@ v2 要采集的是**可归因的证据**，而 v1 的观察经远端 LLM 转述�
 
 **观察由谁发起，决定它进不进动作流**：执行器推的回执 = 观察（不进训练 `tool_calls`）；agent 主动拉的读 = 动作（进）。
 
-> 旧表述「LLM 是传感器，不是驾驶员」**已作废**——A1/A2/A2b 把站内导航整段交给 agent 之后它就不成立了。完整重定义（谁发起观察、感知层七不变式的处置、工具声明的新形态）见[设计方案 15](trajectory_pipeline/docs/设计方案/15-执行器与agent-runtime重新定义.md)；现状口径见[架构总览 · 控制流与判断点](trajectory_pipeline/docs/01-架构总览.md)。
+> 旧表述「LLM 是传感器，不是驾驶员」**已作废**——A1/A2/A2b 把站内导航整段交给 agent 之后它就不成立了。完整重定义（谁发起观察、感知层七不变式的处置、工具声明的新形态）原在「设计方案 15」，该文件随 `e6862d4` 已删、**不找回**——现行口径以本节表格为准；其余现状见[架构总览 · 控制流与判断点](trajectory_pipeline/docs/01-架构总览.md)。
 
 ### 三条容易踩塌的判断
 
@@ -64,9 +64,9 @@ v2 要采集的是**可归因的证据**，而 v1 的观察经远端 LLM 转述�
 
 ## 常用命令
 
-**命令清单只在 [常用命令速查](trajectory_pipeline/docs/08-常用命令速查.md) 维护一份**（一行一条，用的时候再读）。
-每条命令的「联网与否 / 作用 / 参数」、环境变量全表、门禁与输出目录、故障排查见 [运行手册](trajectory_pipeline/docs/04-运行手册.md)。
-**本文件不抄命令**——抄一份就多一处会漂的地方，要跑命令读上面那份。
+**命令清单没有独立文档了**（`08-常用命令速查.md` / `04-运行手册.md` 随 `e6862d4` 一并删除，owner 裁定**不找回**，2026-11-27）。
+命令口径的**唯一真源现在是 CLI 自己**：`python -m trajectory_pipeline.executor.cli --help` 与各子命令的 `--help`（参数说明、必填与否、退出码都写在 `executor/cli.py` 的 argparse 里）；环境变量的完整表在 `executor/cli.py` 读取处与 `02-避坑指南`。
+**本文件不抄命令**——抄一份就多一处会漂的地方，要跑命令先问 CLI。
 
 > ⚠️ `run` 的 `--title` **缺省即报错**，不拿 `--task-id` 顶替：少了它会搜成 `T001 在线观看`（**轮胎** T001），产出整批理由通顺的假负样本且**零报错**。`OBSCURA_EXE` / `TRAJECTORY_LLM_*` 同样**缺失即报错，不猜**。见[避坑指南 §5.13](trajectory_pipeline/docs/02-避坑指南.md)。
 
@@ -80,36 +80,15 @@ v2 要采集的是**可归因的证据**，而 v1 的观察经远端 LLM 转述�
 
 | 文档 | 内容 |
 |---|---|
-| [08-常用命令速查.md](trajectory_pipeline/docs/08-常用命令速查.md) | **命令清单的唯一真源**——一行一条、复制即用，附「缺了就报错不猜」的必填项表。要跑命令先读它 |
 | [01-架构总览.md](trajectory_pipeline/docs/01-架构总览.md) | 模块地图 + 依赖方向、控制流与四个判断点、失败分支全集、**camofox 执行层**（obscura 保留为回溯路径）、感知层七不变式、persona 六维、模块 5/6、**存量 v1 各目录职责** |
-| [03-数据契约.md](trajectory_pipeline/docs/03-数据契约.md) | P1/P2/P3 契约表、`steps[]` 三条口径、P1 四处「不给就不可判定」的字段 |
-| [04-运行手册.md](trajectory_pipeline/docs/04-运行手册.md) | 每条命令「联网与否 / 作用 / 参数」口径表 + 环境变量全表、门禁与输出目录、`replay` 口径、故障排查（**命令清单本身在 08 号**） |
-| [05-现状与验收.md](trajectory_pipeline/docs/05-现状与验收.md) | **索引页**——内容已拆到 [`计划进展/`](trajectory_pipeline/docs/计划进展/)（2026-10-15） |
-| [计划进展/](trajectory_pipeline/docs/计划进展/) | **跑到哪儿了、接下来做什么**，按 9 个功能域分册（会过时，用前先重跑命令核对；**不含历史**）。[00-总览](trajectory_pipeline/docs/计划进展/00-总览.md) 是入口，[10-TODO台账](trajectory_pipeline/docs/计划进展/10-TODO台账.md) 是**未闭环项唯一汇总**（每条带记录锚点），[90-增量编年史](trajectory_pipeline/docs/计划进展/90-增量编年史.md) 存增量五十～一百二十八 |
-| [06-端到端流程.md](trajectory_pipeline/docs/06-端到端流程.md) | **一条数据从骨架走到训练样本的完整路径**：四条命令线、P1/P2/P3 流转、模块边界、执行时序 |
-| [07-人工复核与判读手册.md](trajectory_pipeline/docs/07-人工复核与判读手册.md) | **人工判读的操作手册**：现在有几件事要人判、每件的「看哪个文件 → 怎么判 → 填哪 → 确认后记哪 → 跑哪条命令」、以及「人工确认完记录哪里」 |
+| [计划进展/H-57.md](trajectory_pipeline/docs/计划进展/H-57.md) | **独立条目**（台账被 `e6862d4` 删掉时的临时落点）：空 `user_prompt` 污染训练语料，A/C/D 三处改动、存量 9 份读数、待执行项。**文档树重建时并回 `10-TODO台账.md` 后删除本文件** |
+> ⚠️ **以下文档随 `e6862d4` 删除，owner 裁定不找回（2026-11-27）**——下文或代码注释若指向它们，按此读：`08-常用命令速查.md` / `04-运行手册.md`（命令口径改问 CLI `--help`）· `03-数据契约.md` / `contracts/`（契约口径改读 `assembler/schema.py` 的 dataclass 与 `tests/contract/`）· `计划进展/` 其余分册（台账「未闭环项唯一汇总」**暂时没有落点**，新条目先写 `计划进展/H-N.md` 单文件）· `避坑指南/` 分册（除 `02-避坑指南.md` 本体）· `设计方案/02-rubric与代码对齐.md` 与 `03-rubric修订与实施方案.md`（**判分标准只以 [rubric 本体](trajectory_pipeline/docs/设计方案/在线视频场景rubric.md) 为准**）· 依赖说明。
 | [02-避坑指南.md](trajectory_pipeline/docs/02-避坑指南.md) | **9 类**，症状写成终端里真正会看到的那句话，可全文搜索（**条数不写在这儿**——每加一条就漂一次） |
-| [09-代码质量审查.md](trajectory_pipeline/docs/09-代码质量审查.md) | **2026-11-03 全树一次性审查的结果存档**（逐条回到代码行复核过，未确认的标「疑似」）。记「查到了什么、凭什么是问题」，**不含处置**——闭合落 [10-TODO台账](trajectory_pipeline/docs/计划进展/10-TODO台账.md)。§四 是**负结果**：核过但判为设计使然的项，下一轮别再当新发现 |
-| [11-all80批次执行事故复盘.md](trajectory_pipeline/docs/11-all80批次执行事故复盘.md) | **2026-11-10 18:12 → 11-11 08:53 那批 80 条的执行事故存档**（`all80_agent_20261110`）：**成功 8 / 80，整批 exit 0，日志 0 处 `[FAIL]`**。四类故障（执行层异常被降级成 warning · camofox tab 泄漏致第 28 条起整批猝死 · LLM 401 无熔断致判分静默退化 · 搜索页任一 `degraded` 一票否决候选），**含条数与字节两套读数**（53 条退化壳只占 2.4 % 字节，**真正的大头是 6 条被判分污染的 35 %**）。⚠️ **读盘上那 80 份产物前先读它**；口径同 09 号（记事实不含处置，闭合落台账 H-29～H-32） |
-| [13-all98批次执行记录-20261123.md](trajectory_pipeline/docs/13-all98批次执行记录-20261123.md) | **2026-11-23 21:55 → 11-24 11:55 那批 98 骨架全量重跑的执行记录**（`plan_all98_agent_20261123`）：采集 **96/98 存档**、76 条到播放页 · 组装 **96 样本 / 288 视图 / 96 T 视图** · scout **37 positive / 0 negative / 280 quarantine** → 聚合 **7 scored + 89 undetermined** · LS 推 **83 卡**（13 条被「判分不可信」挡在人工队列外）。⚠️ **含两处我自己的操作失误**：① 首次 `build` 漏给 `--out` 把历史存档扫进来（280→206 混批），已改单批重建；② `TRAJECTORY_LLM_MAX_TOKENS=8192` **设错**（要求 131072）⇒ 15 个 D-2 单元预算耗尽。**但主因不是它**：76 条 undetermined 是结构性的（`unresolved` 占 189/317）。口径同 11 号（记事实不含处置） |
-| [12-组装层陈旧产物残留问题单.md](trajectory_pipeline/docs/12-组装层陈旧产物残留问题单.md) | **组装层只写不删 ⇒「本轮未产出」的派生产物留在交付目录里**：实测剔除 7 份后 `samples/` 仍 **114**（本轮只写 **107**）· T 视图多渲染 **53 份退化空壳** ⇒ **P3 残留 ⇒ 进训练语料**（[`read_views`](trajectory_pipeline/storage/read_p3.py) 按 `sample_id` **直读目录**、**不问 P2 在不在** ⇒ 被判「不进训练集」的档，**它的 P3 视图残留就照样进了 SFT 语料**）· **`--rationale-era` 那条残留路径是真的会被污染**（判分不可信那次**侥幸**被 `skip` 挡住——那不是机制生效，是副作用）。含**复现步骤 · 代码事实（含行号）· 危害分级 · 三个处置方案 · 边界 · 六条验收条件**；⚠️ **读盘上的派生产物目录前先读它**；闭合落台账 H-33 |
 | [tools.md](trajectory_pipeline/docs/tools.md) | **工具调用说明**（总目录）：按工具形态分大类——浏览器 MCP / **Agent 会话工具（QwenPaw 运行时 28 个）** / LLM / 媒体 CLI / 标签平台 HTTP / VLM 等；已收录浏览器 MCP（obscura 参考实现）与会话内 tools 全集（名/参数/取值/描述）；新工具按相同五段式追加；动 `ObscuraDriver` / `mcp_client` / `McpClient.list_tools` 之前必读 |
 | [research/](trajectory_pipeline/research/) | **研究产物与复算脚本**（`recollect/` 直采主线 · `retest/` 重测 · `probes/` 探针与 A/B · `ab_baseline/` · `smoke/`）。放**证据**不放结论：脚本 + 它读的 `.jsonl`。2026-10-20 由仓库根 `tmp/`、`tmp_*` 迁入；**必须在仓库根跑**；`outcomes.jsonl` 不可平凡重建（站点已漂移）。[README](trajectory_pipeline/research/README.md) 是入口 |
-| [依赖说明/](trajectory_pipeline/docs/依赖说明/) | **外部依赖使用手册**（一依赖一文件）：CLI 全表 / Python API / 关键参数 / **本机实测记录与判据**。已收录 [camofox-browser 使用说明.md](trajectory_pipeline/docs/依赖说明/camofox-browser%20使用说明.md)（**现行执行层**：MCP stdio 适配器 11 tool → REST 9377 → Camoufox 内核；**§默认值真相**——`camofox_type` 默认 `mode='fill'`、`includeScreenshot` 硬编码 true、80k 字符窗口分页）；[camoufox_弃用.md](trajectory_pipeline/docs/依赖说明/camoufox_弃用.md)（**已退役**，2026-10-26 撤下：stealth 参数、server 模式、**§11 默认值真相**——`humanize`/`geoip` 默认关、`os` 默认随机、uBO 默认装）；**注意它与 [tools.md](trajectory_pipeline/docs/tools.md) 分工不同**——tools.md 记「协议/入参/返回」，这里记「依赖怎么装怎么配怎么验」 |
 
 ### 设计方案（`trajectory_pipeline/docs/设计方案/`）
 
-- [00-总体方案.md](trajectory_pipeline/docs/设计方案/00-总体方案.md) —— v2 设计基线：决策 D1–D10、模块设计、四个判断点、失败分支、契约、里程碑、风险
-- [01-模块3-可替换感知层.md](trajectory_pipeline/docs/设计方案/01-模块3-可替换感知层.md) —— 插件化机制完整规格 + 七不变式
-- [02-rubric与代码对齐.md](trajectory_pipeline/docs/设计方案/02-rubric与代码对齐.md) —— 评分标准 `RUB-VID-PLAY-001` 逐维度 ↔ 新树代码的对齐账。**改 rubric 或改控制流之前先读**——它记的是两侧哪里已经错位，而错位不会自己显形
-- [03-rubric修订与实施方案.md](trajectory_pipeline/docs/设计方案/03-rubric修订与实施方案.md) —— rubric v1.1 逐条改稿清单 + 五个代码变更（点文件、点函数）。**§9 是实施结果**（哪条做了、哪条没做、每条由哪个测试封着、方案漏掉了什么）。**要动 `branches.py` / `observation_view.py` / `integrity.py` 的先读**
-- [04-camoufox执行层替换方案.md](trajectory_pipeline/docs/设计方案/04-camoufox执行层替换方案.md) —— **D11 修订 D7**：camoufox 取代 obscura 成为唯一执行层。含实测取证（F1–F4）、13 原语映射表、三个难点（ref 机制 / 错误三态 / 身份钉死）、两份红线、P0–P6 落地阶段。⚠️⚠️ **结论已被整体推翻（2026-10-26）——执行层再换一次，改走 camofox-browser 的 MCP**（见 [方案 21](trajectory_pipeline/docs/设计方案/21-camofox-browser执行层接入方案.md)）。⚠️ **§6.1 的 go/no-go 门槛已被 owner 裁定覆盖（2026-10-22）**——当时生产链默认执行层**已切 camoufox**（`DEFAULT_KIND = "camoufox"`）；§6.1 顶部有覆盖块，六条读数的新地位写在那里。**obscura 没删**（`--driver obscura` 显式点名，工具面 `obscura-1` 只读不再产出）。⚠️ **本文正文一律保留不改**——它记的是「为什么当初选了 camoufox」，多数机制在 camofox 上原样保留
-- [15-执行器与agent-runtime重新定义.md](trajectory_pipeline/docs/设计方案/15-执行器与agent-runtime重新定义.md) —— **D-A6–D-A11**：**LLM 层做探索、代码层做护栏**。感知层退位成三块静态资产，七不变式里 I3（幂等）与 I6（ref 可溯源）退役；工具声明 = agent 工具集 = 执行层调用面（含采集面 4 条）；含方言轴与批次元数据、落地路线 R0–R5、待决项 O-1–O-4
-- [20-反爬拦截与金标观测面.md](trajectory_pipeline/docs/设计方案/20-反爬拦截与金标观测面.md) —— **「人工能进、agent 被拦」不是置信度问题，是观测面这个轴缺了**。R0 实测（同指纹同日、10 个判过 CF 挑战的目标 × 2 轮 = 12 进 / 8 拦）证明**单次拦截对站点性质零信息**；含「什么样算负样本」的四条判据、owner 五条拍板（O-a–O-e）、R0–R4 路线与 R1/R2/R3 实施结果（`blocked` 出负样本池且进复核队列；金标加 `access_surface`/`observed_at`，旧行 `unrecorded`；评估侧**跨面不出分歧卡、出采集侧账**，`d5` 的 `blocked` 加「站点侧」前置、账本补 `blocked_surface`/`attempt`）。**R4（难度轴）未做**
-- [21-camofox-browser执行层接入方案.md](trajectory_pipeline/docs/设计方案/21-camofox-browser执行层接入方案.md) —— **执行层再换一次（2026-10-26 owner 裁定，已实施）**：camoufox 执行层**已暂退**（代码与依赖已摘，**接不回来**），改走 **camofox-browser 的原生 MCP stdio 适配器**（11 tool）→ REST 9377 → Camoufox 内核。含目标架构、**9 条设计判断**（**D1 目标编码仍是 `role`+`name`、camofox 的 `eN` ref 只在驱动内部消化** / D2 方言沿用 `aria_role`、快照是 Playwright aria YAML / **D3 工具面增第三张 `camofox-1`——已裁定，同时旧面 `camoufox-1` 转为「不再产出 + 仍读得懂」的只读存量面**）、**11 tool ↔ 13 原语的 5 处缺口**、R0–R5 路线、落点文件清单、测试与文档影响、风险 R1–R8
-- [23-每任务一轨迹.md](trajectory_pipeline/docs/设计方案/23-每任务一轨迹.md) —— **per-Run 改造的设计真源**（2026-10-30 owner 四条裁定）：一条轨迹 = 一个 `(task_id, run_id)`；`outcome` 取**末条结论**、站点级细节进 `site_outcomes[]`；「**交付粒度与测量口径分离**」的两层结构。**现行口径「一条 = 一条轨迹 = 一个 Run」出自这里**
-- [16-评估器与rubric双向校准回路方案.md](trajectory_pipeline/docs/设计方案/16-评估器与rubric双向校准回路方案.md) —— 校准回路（冻结快照 / 分歧卡 / 人核闭环）的任务表；**校准读数的口径真源**
-- [23-训练轨迹语料整改方案.md](trajectory_pipeline/docs/设计方案/23-训练轨迹语料整改方案.md) —— **交付用训练语料的整改方案**（2026-11-02 审计，**草案未裁定**）：四条硬伤（交付的「思考」不是 agent 的原生 think 且与上下文矛盾 / 终局答复是内部记账语言且 **89.8%** 不满足自己的 `output_contract` / 观察整页快照噪声压倒信息 / 重复动作在教「再点一次」）+ 逐环判据（system / user / thinking / assistant / tool call / tool result / llm result）+ 路线 R0–R5 + 落点文件 + 验收口径 A1–A12。**R0 优先**（一处改动同时解掉「CoT 不是自己的」与「没有历史」两条）。**O-1～O-5 已于 2026-11-02 由 owner 裁定**：观察选择权还给 agent · 终局验收要读回复 · 旧面分池只交付 `camofox-1` · 人核只接 per-Run 轨迹 · 交付两段都发且必须一致；**R0–R5 本体未实施**
 - [在线视频场景rubric.md](trajectory_pipeline/docs/设计方案/在线视频场景rubric.md) —— 评分标准本体
 
 ### 存量 v1（均在 `archive/v1/` 下，按需查阅）

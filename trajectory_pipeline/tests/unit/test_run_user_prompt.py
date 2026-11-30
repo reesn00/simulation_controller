@@ -1,4 +1,4 @@
-"""H-42 · **A**：agent 模式下缺用户原话 ⇒ 开浏览器之前报错。
+"""H-57 · **A**：agent 模式下缺用户原话 ⇒ 开浏览器之前报错。
 
 手工路径（``run --task-id/--title``）没有 persona ⇒ ``user_prompt`` 恒为空串。
 空 user_prompt 的轨迹**进不了训练集**（组装期门禁 ``builder`` 已挡，见
@@ -10,7 +10,7 @@
 1. agent + 空 ``--user-prompt`` ⇒ 退出码 2，**不造 orchestrator、不落盘**；
 2. agent + 给了 ``--user-prompt`` ⇒ 原样传进 ``orch.run``；
 3. scripted + 空 ⇒ 照旧放行（scripted 不吃用户诉求，挡它没有收益）；
-4. 不拿 ``--title`` 顶替（H-42 的核心禁令）。
+4. 不拿 ``--title`` 顶替（H-57 的核心禁令）。
 
 ⚠️ 第 3 条是**边界**：挡的是「产出不可用」，不是「缺件」——scripted 的
 轨迹不学「用户这么说我该怎么回」，空 user_prompt 在那里只是缺件。
@@ -130,7 +130,7 @@ class TestAgentNeedsUserPrompt:
         assert stub and stub[0].get("user_prompt") == ""
 
     async def test_不拿title顶替(self, tmp_path, stub, capsys):
-        """H-42 的核心禁令：片名**不是**用户原话——补出来的是用户没说过
+        """H-57 的核心禁令：片名**不是**用户原话——补出来的是用户没说过
         的话，而 persona 的指代方式正是要测的偏差。"""
         await cli._run_manual(_args(tmp_path, executor_mode="agent",
                                     title=("大闹天宫",)))
