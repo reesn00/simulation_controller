@@ -374,6 +374,168 @@ class Test出口归因:
         assert "decision" in " ".join(v.reasons)
 
 
+# ── 3b. 缺判子因 ──────────────────────────────────────────────────
+
+
+class Test缺判子因:
+    """``cause=data`` 一栏里装着处置方向相反的几堆 None，子因把它们拆开。
+
+    拆开的唯一理由是**决策成本**：② 重跑 build 能治、③ 只能重采、
+    ⑥ 改聚合口径能治且不用重采——在量出各占多少之前，⑥ 的代价
+    （D-5 全量重打）是无从判断的。所以这组测试钉的是**读数的可用性**，
+    不是分数：所有子因路径的 ``score`` 必须仍是 ``None``。
+    """
+
+    def test_无outcome判outcome_missing(self):
+        """搜索单元没有站点级结论——这一条根本没有决策可判。"""
+        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
+            SUB_OUTCOME_MISSING,
+        )
+
+        v = score_d5(_sample(None))
+        assert v.score is None and v.subcause == SUB_OUTCOME_MISSING
+
+    def test_老档缺question键判question_absent(self):
+        """P1 压根没有 ``question`` 键 ⇒ 重跑 build 能治。"""
+        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
+            SUB_QUESTION_ABSENT,
+        )
+
+        old = {"sample_id": "s", "task_id": "T001", "unit": "site-1",
+               "outcome": _out("component_unverified")}
+        del old["outcome"]["question"]
+        v = score_d5(old)
+        assert v.score is None and v.subcause == SUB_QUESTION_ABSENT
+
+    def test_p1缺件清单点名question也算question_absent(self):
+        """键在但值为空、且 ``p1_missing_fields`` 点名了 question——
+        采集侧已经承认这条没记，与「压根没这个键」同一处置。"""
+        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
+            SUB_QUESTION_ABSENT,
+        )
+
+        v = score_d5(
+            _dict_sample(
+                _out("component_unverified", question="",
+                     p1_missing_fields=("question",))
+            )
+        )
+        assert v.score is None and v.subcause == SUB_QUESTION_ABSENT
+
+    def test_旧档没有出口字段判exit_fields_absent(self):
+        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
+            SUB_EXIT_FIELDS_ABSENT,
+        )
+
+        v = score_d5(_dict_sample(_out("unresolved", question="", reached=False)))
+        assert v.cause == "data" and v.subcause == SUB_EXIT_FIELDS_ABSENT
+
+    def test_过程级出口判process_no_decision(self):
+        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
+            SUB_PROCESS_NO_DECISION,
+        )
+
+        v = score_d5(
+            _dict_sample(
+                _out("unresolved", question="", reached=False,
+                     exit_stage="agent.budget", exit_signal="no_navigation")
+            )
+        )
+        assert v.subcause == SUB_PROCESS_NO_DECISION
+
+    def test_记账点没传decision判record_point_missing(self):
+        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
+            SUB_RECORD_POINT_MISSING,
+        )
+
+        v = score_d5(
+            _dict_sample(_out("player_unverified", question="", reached=True))
+        )
+        assert v.subcause == SUB_RECORD_POINT_MISSING
+
+    def test_正样本没带question也整维不出分(self):
+        """``branch is None``（记成功）的空 question 走的是「记账点没传
+        decision」那一支——守卫在「成功只认 player.ok」那条判定**之前**。
+
+        钉的是**顺序**，不是本批读数：2026-11-30 拿根目录那 280 份老档实测，642 条
+        空 question 全是 ``unresolved``，``branch=None`` **零命中**。所以
+        这条今天不解释 None，只保证记录点哪天漏传 decision，正样本整维
+        不出分这件事**仍然看得见**——正样本是要入库的那一批，它们既不出分
+        也不触发否决（``is_veto`` 在 ``score is None`` 时恒 False），
+        只在 quarantine 里无声堆着。
+        """
+        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
+            SUB_RECORD_POINT_MISSING,
+        )
+
+        v = score_d5(_dict_sample(_out(None, question="", reached=True)))
+        assert v.score is None and v.is_veto is False
+        assert v.subcause == SUB_RECORD_POINT_MISSING, (
+            f"成功样本的空 question 没归到记账点缺口：{v.subcause!r}"
+        )
+
+    def test_子项核不了判item_unverifiable并报出节点(self):
+        """⑥「一处没错但有项核不了」⇒ 整条不出分。
+
+        ``unverified_nodes`` 是 ⑤/⑥ 的分水岭：节点是「分支与判断点相容」
+        ⇒ 决策树上没有这个节点（补树能治）；节点是「结论的证据核」
+        ⇒ 证据缺件（要补采集）。处置不同，所以必须点名。
+        """
+        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
+            SUB_ITEM_UNVERIFIABLE,
+        )
+
+        v = score_d5(_dict_sample(_out("subscription_wall", reached=True)))
+        assert v.score is None and v.subcause == SUB_ITEM_UNVERIFIABLE
+        assert v.unverified_nodes, "报了 item_unverifiable 却没说哪项核不了"
+
+    def test_树上缺口也归item_unverifiable(self):
+        """``trailer_only`` 由代码判定、不在决策树上 ⇒ 检查 1 落
+        undetermined ⇒ 整条不出分（M-35：判错比不出分贵，也不白送 5 分）。"""
+        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
+            SUB_ITEM_UNVERIFIABLE,
+        )
+
+        v = score_d5(_sample(_out("trailer_only", question="")))
+        assert v.score is None and v.subcause == SUB_ITEM_UNVERIFIABLE
+        assert v.checks and v.checks[0].kind == "undetermined"
+
+    def test_判出来的样本子因必为空(self):
+        """子因是「为什么没判」的答案——判出来了还带子因，报表就会把
+        一条正常样本读成缺判。"""
+        v = score_d5(_sample(_out(None, question="player.ok", reached=True)))
+        assert v.score is not None, f"用例本身不该不出分：{v.reasons}"
+        assert v.subcause == "" and v.unverified_nodes == ()
+
+    def test_子因取值封闭(self):
+        """报表按这张表列读数的**列顺序**——冒出一个词表外的值，读数会
+        多出一列没人认领的键，而没人认领的列就是没人看的列。"""
+        from trajectory_pipeline.evaluation.scorers import d5_scorer
+
+        produced = {
+            score_d5(s).subcause
+            for s in (
+                _sample(None),
+                _dict_sample(_out("unresolved", question="", reached=False)),
+                _dict_sample(_out("player_unverified", question="")),
+                _dict_sample(_out("subscription_wall", reached=True)),
+                _sample(_out("trailer_only", question="")),
+                _sample(_out(None, question="player.ok")),
+            )
+        }
+        assert produced <= d5_scorer.SUBCAUSES | {""}, (
+            f"出现词表外的子因：{produced - d5_scorer.SUBCAUSES - {''}}"
+        )
+
+    def test_序列化带出子因与节点(self):
+        """落盘的 evaluation.json 是读数的唯一去处——不在 to_json 里，
+        报表就永远读不到，改动等于没做。"""
+        v = score_d5(_dict_sample(_out("subscription_wall", reached=True)))
+        data = v.to_json()
+        assert data["subcause"] == "item_unverifiable"
+        assert data["unverified_nodes"] == list(v.unverified_nodes)
+
+
 # ── 4. 跳步与打分 ─────────────────────────────────────────────────
 
 

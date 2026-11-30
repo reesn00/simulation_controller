@@ -314,6 +314,17 @@ def evaluate(root: pathlib.Path, dims: list[str], *, limit: int | None = None,
              ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """跑一遍，返回 ``(汇总, 逐条记录)``。
 
+    ⚠️ **``root`` 只读一层**。:func:`~trajectory_pipeline.executor.archive.
+    select_archives` 用的是 ``root.glob``，**不递归**——而产物按批次装在
+    ``output/pipeline/<批次名>/`` 子目录里（``all98_agent_20261123/``、
+    ``t003_batch_20261127/``、``single_20261130*/``…）。所以直接喂
+    ``output/pipeline`` 得到的是**根目录那批老档**的读数，各批次一个都不进
+    分母；``summary["archives"]`` 会老实报出份数（实测根目录 280 份、
+    批次子目录里还有 931 份），但没人会对那个数起疑。要评某个批次就把
+    ``root`` 指到那个目录。
+    跨批次混算尤其危险：2026-11-23 的出口三轴记账前后的档，D-5 的
+    ``cause`` 结构完全不同（实测见 ``d5_scorer`` 的子因表）。
+
     ⚠️ **分档不改变总分母**。``dimensions[dim]`` 仍是两档加在一起的全量——
     把旧批次从分母里拿掉就叫「剔除难看的」，那正是
     「不记批次元数据就会读成『质量变好了』」的另一种做法，而且更难发现：
@@ -344,6 +355,14 @@ def evaluate(root: pathlib.Path, dims: list[str], *, limit: int | None = None,
     cause_tally: dict[str, collections.Counter] = {
         d: collections.Counter() for d in dims
     }
+    #: **D-5 缺判子因分栏**：``cause=data`` 一栏里同时装着「重跑 build
+    #: 能治」「只能重采」「改聚合口径能治」三堆处置方向相反的 None。
+    #: 只有带 ``subcause`` 字段的评分器（今天只有 D-5）会往里计数。
+    subcause_tally: dict[str, collections.Counter] = {
+        d: collections.Counter() for d in dims
+    }
+    #: **核不了的节点组合**（跨维度累计；今天只有 D-5 会填）。
+    node_tally: collections.Counter = collections.Counter()
     #: ``批次 → 维度 → 计分``。只用于报表分栏，不参与总分。
     #: 键是动态的（有版本号的批次叫 ``v2``，没版本号的才退回两档），
     #: 所以这里不预置。
@@ -418,11 +437,25 @@ def evaluate(root: pathlib.Path, dims: list[str], *, limit: int | None = None,
                     tally[dim][key] += 1
                     by_batch[batch][dim][key] += 1
                     # ⚠️ **缺判才归因**——判出来了就没有「为什么没判」。
-                    # D-4/D-5/D-6 是纯代码判据、它们的 verdict 没有
-                    # ``cause`` 字段 ⇒ 空串 ⇒ 归「数据侧」（事实缺失）。
+                    # D-4/D-6 的 verdict 没有 ``cause`` 字段 ⇒ 空串 ⇒ 归
+                    # 「数据侧」（事实缺失）。D-5 自 2026-11-30 起带
+                    # ``cause`` 与 ``subcause``（见 ``d5_scorer`` 的
+                    # :data:`SUBCAUSES`），它不再落进这个兜底。
                     if verdict.score is None:
                         cause = str(getattr(verdict, "cause", "") or "")
                         cause_tally[dim][cause or CAUSE_DATA] += 1
+                        sub = str(getattr(verdict, "subcause", "") or "")
+                        if sub:
+                            subcause_tally[dim][sub] += 1
+                        nodes = tuple(
+                            getattr(verdict, "unverified_nodes", ()) or ()
+                        )
+                        if nodes:
+                            #: ⑥ 的内部拆分：核不了的是**决策树缺口**
+                            #: （``_NODE_BRANCH`` ⇒ 补树就能治）还是
+                            #: **证据/正文缺件**（要补采集）。两者在
+                            #: verdict 层长得一样，处置却分家。
+                            node_tally["+".join(sorted(nodes))] += 1
                     if getattr(verdict, "is_veto", False):
                         raw_branch = getattr(outcome, "branch", None)
                         vetoes.append({
@@ -467,6 +500,9 @@ def evaluate(root: pathlib.Path, dims: list[str], *, limit: int | None = None,
                         "counts": dict(batch_n)},
         "batches": {},
         "vetoes": vetoes,
+        # ⑥ 的内部拆分：键是「核不了的节点名，按字典序用 + 连接」，值是条数。
+        # 空 dict = 没有「子项核不了」型缺判（即 D-5 的 None 全来自守卫里的缺件）。
+        "unverifiable_node_combos": dict(node_tally),
     }
     for dim in dims:
         c = tally[dim]
@@ -480,6 +516,10 @@ def evaluate(root: pathlib.Path, dims: list[str], *, limit: int | None = None,
             # 没答」分开。⚠️ **不在** ``scored + undetermined`` 的和里
             # （它是 undetermined 的**再分**，不是第三档）。
             "undetermined_by_cause": dict(cause_tally[dim]),
+            # ⚠️ **子因不是第三档**：它是 ``undetermined_by_cause`` 里
+            # ``data`` 那一栏的再分（把「补字段 / 重采 / 改口径」拆开），
+            # 不进任何求和。今天只有 D-5 产出非空值。
+            "undetermined_by_subcause": dict(subcause_tally[dim]),
         }
     for batch, tallies in by_batch.items():
         summary["batches"][batch] = {

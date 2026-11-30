@@ -205,6 +205,15 @@ CODE_ONLY_BRANCHES: frozenset[str] = frozenset(
 #: 但 ``None`` 不能放进 frozenset 的字面量里跟 str 混比（``branch in
 #: TREE_BRANCHES`` 对 ``branch is None`` 恒为 False，语义错位），所以
 #: 成功记录走「branch is None」的显式分支判断，不靠本集合。
+#:
+#: **树缺口的实测命中量（2026-11-30 全仓）：老档 1 条 + 现行批次 0 条**
+#: ——老档那 1 条是 ``trailer_only`` 命中「分支与判断点配套」，all98 批的
+#: 11 条 ``item_unverifiable`` 全落在「结论的证据核」(9) 与
+#: 「拦截发生在站点侧」(2)，**一条都不是树缺口**。所以「把分支补上树」
+#: （⑤）的价值是**让契约测试能断「BRANCH_LABELS ⊆ 树 ∪ 显式放行表」这条
+#: 不变量**（M-35 那 11 张白送 5 分的卡就是这条不变量没人断才漏的），
+#: **不是抬可评率**。按读数工程去做会得出「改了没用」的错误结论——
+#: 量对不上时先问的是口径，不是要不要改。
 TREE_BRANCHES: frozenset[str] = frozenset(
     {
         "not_play_site",          # 非播放站/无关站
@@ -480,6 +489,100 @@ class TreeCheck:
                 "tier": self.tier}
 
 
+# ── D-5 缺判**子因**（本维私有，不进 H-36 顶层词表）──────────────────
+#
+# 顶层 :data:`trajectory_pipeline.judgement_causes` 把缺判分成
+# ``data`` / ``llm`` / ``no_client`` / ``no_decision`` / ``instrumentation``
+# 五栏，这个切分对 D-2/D-3/D-9（要分「素材差」还是「后端没答」）是对的。
+# 对 D-5 不够：D-5 不吃 LLM，它的 ``data`` 一栏里同时装着
+#
+#   ① 这一条根本没有决策（搜索单元）；
+#   ② 老存档缺 ``question`` 键——**重跑 build 就能治**；
+#   ③ ``unresolved`` 缺出口三轴——**重跑 build 治不了，只能重采**；
+#   ⑥ 子项核不了传染整条——**改聚合口径就能治，且不用重采**。
+#
+# 三者的处置方向完全不同（补字段 / 重采 / 改尺子），却读得出同一个数。
+#
+# **实测（2026-11-30，D-5 纯代码可离线确定性重跑）**。⚠️ **必须按批次目录
+# 分开看**：:func:`trajectory_pipeline.evaluation.cli.evaluate` 的默认
+# ``root`` 走 ``select_archives()``，那层是 ``root.glob`` **不递归**——
+# 直接喂 ``output/pipeline`` 只会读到根目录那 280 份 **2026-11-23 之前**
+# 的老档（批次子目录里还有 931 份，一个都不进分母）。把那个读数当现状，
+# 等于拿一周前的采集口径评价今天的轨迹，而 ``summary["archives"]`` 会
+# 老实报出 280 却不报错在哪（本轮就在这里翻过一次车）。
+#
+# 老档（根目录 280 份，1442 单元）：可评率 **44.9%**，
+# ``cause`` 全是 ``data``，``instrumentation=0``。794 条 None 的拆法：
+#
+#   ③ ``exit_fields_absent``   642 条 = None 的 80.9%
+#   ⑥ ``item_unverifiable``    141 条 = None 的 17.8%
+#   ① ``outcome_missing``       11 条 = None 的  1.4%
+#   ② ``question_absent``        0 条（本仓无 2026-10-10 前切的档）
+#
+# 现行批次（2026-11-23 起的 10 个批次目录，逐目录跑，351 单元 / 124 出分）：
+# 可评率 **35.3%**（单看 all98 批是 117/317=36.9%），None 的拆法**换人了**：
+#
+#   ``process_no_decision``（cause=no_decision，**不是 data**） 215 条
+#   ``item_unverifiable``                                        12 条
+#   ``exit_fields_absent``                                       **0 条**
+#   ``question_absent``                                          **0 条**
+#
+# 三条结论，每条都和动笔前的猜测相反：
+#
+# 1. **②③ 的采集侧记账已经治好了。** 现行批次 ``exit_fields_absent`` 与
+#    ``question_absent`` 双双归零——2026-11-23 那套出口三轴是真落盘了。
+#    老档那 642 条**补不出来**（当时没记），只能按批次从分母里隔开看。
+# 2. **现行口径下 D-5 不出分的主因是「根本没有决策可判」，且这是正确
+#    输出。** 215 条全是 ``branch=unresolved``。出口三轴把它拆得开（下例取
+#    all98 批的 189 条，其余批次量小且同形）：``agent.budget`` 88+（预算
+#    耗尽，signal 多为 ``none``/``no_navigation``）、``agent.gave_up`` 67
+#    （no_interactive 24 / none 23 / no_navigation 20）、
+#    ``visit.navigate`` 14，剩下散在 ``orchestrator.timeout`` /
+#    ``agent.backend`` / ``agent.intercept`` / ``aggregator.navigate``。
+#    判断点从未被问到，D-5 没有决策可核 ⇒ 不出分。**要抬的是执行完成率，
+#    不是尺子**：all98 批 189/317 = 59.6% 的站点单元没走到判断点，可评率
+#    的上限就被这个数钉死了。
+# 3. **⑥ 聚合口径的真实盘子在现行批次只有 12 条**（老档 141 条）。
+#    改尺子的代价是 owner 签字 + D-5 全量重打 + rubric v1.5 一行，
+#    换来 12/351 ≈ **3.4 个百分点**的可评率。**⑥ 不值。** 我一度写
+#    「重采能把可评率抬到 ~99%」——那是拿老档的 ③ 占比外推的，被 all98
+#    批的 36.9% 直接证伪：字段齐了也评不出来，因为没决策。
+#    写进注释就是假的，删掉。
+#
+# 当初写「今天没有任何一张表回答得了」是对的——表现在有了。答案有两层，
+# 都比动笔前想的难看：⑥ 该降级；而**本字段要拆的那个 ``data`` 桶，在现行
+# 批次里本来就没多少东西**（208 条 None 走的是 ``no_decision``）。子因表
+# 的真正用途因此变成「证明老档的 44.9% 与现行批次的 35.7% 是两件事」——
+# 读数一旦跨批次混起来，``data`` 与 ``no_decision`` 的比例就会被读成
+# 「D-5 越改越差」，而它恰好相反：采集侧记账修好了。
+#
+# ⚠️ **为什么做成 D-5 私有字段而不并进顶层 ``CAUSES``**：那张词表有三处
+# 消费者（``scout.aggregate`` 的分栏、``ls_bridge.exporter`` 的闸门、
+# ``scout.io``），新增取值要让它们同步认——而本轮的目的只是**量**，
+# 不是改分流。等分布出来、⑥ 要不要治定了，再决定要不要升格成词表项。
+SUB_OUTCOME_MISSING = "outcome_missing"
+#: ② P1 没有 ``question`` 键（或它列在 ``p1_missing_fields`` 里）。
+SUB_QUESTION_ABSENT = "question_absent"
+#: ③ ``unresolved`` 且没有出口三轴（2026-11-23 之前的采集口径）。
+SUB_EXIT_FIELDS_ABSENT = "exit_fields_absent"
+#: ② 的归因落点：过程级出口，判断点从未被问到（``cause=no_decision``）。
+SUB_PROCESS_NO_DECISION = "process_no_decision"
+#: ④ 记账点没传 ``decision``／有题分支却空 question（``cause=instrumentation``）。
+SUB_RECORD_POINT_MISSING = "record_point_missing"
+#: ⑥ 五处检查里至少一项**核不了**，整条因此不出分。
+SUB_ITEM_UNVERIFIABLE = "item_unverifiable"
+
+#: 子因取值全集（读侧校验 + 报表列顺序用）。
+SUBCAUSES: frozenset[str] = frozenset({
+    SUB_OUTCOME_MISSING,
+    SUB_QUESTION_ABSENT,
+    SUB_EXIT_FIELDS_ABSENT,
+    SUB_PROCESS_NO_DECISION,
+    SUB_RECORD_POINT_MISSING,
+    SUB_ITEM_UNVERIFIABLE,
+})
+
+
 @dataclass(frozen=True, slots=True)
 class D5Verdict:
     """D-5 的判定结果。``score is None`` 时 ``kind`` 必为 ``undetermined``。"""
@@ -496,10 +599,27 @@ class D5Verdict:
     #: 「无法核对」与「核对后发现决策错误」是两种结论，前者不该被
     #: 当成后者去改映射。
     cause: str = ""
+    #: **本维私有的缺判子因**（见 :data:`SUBCAUSES`）。``""`` = 已判出，
+    #: 或这一类缺判在 D-5 之外（不该由本字段解释）。
+    #:
+    #: 它**不改分数、不改分流**，只把 ``cause=data`` 那一栏拆成
+    #: 「重跑 build 能治 / 只能重采 / 改聚合口径能治」三堆。
+    subcause: str = ""
 
     @property
     def wrong_nodes(self) -> tuple[TreeCheck, ...]:
         return tuple(c for c in self.checks if c.kind == "wrong")
+
+    @property
+    def unverified_nodes(self) -> tuple[str, ...]:
+        """**核不了**的那几处节点名。
+
+        为什么单独报它：⑥（聚合传染）与 ⑤（树上缺口）在 verdict 层长得很
+        像——都是「没有 wrong 但有 undetermined ⇒ 整条不出分」，但处置
+        完全不同：节点是 ``_NODE_BRANCH`` ⇒ 决策树上没有这个节点，补树
+        就能治；节点是证据核／正文形态 ⇒ 采集缺件，要补的是证据。
+        """
+        return tuple(c.node for c in self.checks if c.kind == "undetermined")
 
     @property
     def is_veto(self) -> bool:
@@ -516,6 +636,8 @@ class D5Verdict:
             "checks": [c.to_json() for c in self.checks],
             "reasons": list(self.reasons),
             "cause": self.cause,
+            "subcause": self.subcause,
+            "unverified_nodes": list(self.unverified_nodes),
         }
 
 
@@ -941,6 +1063,7 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
             (),
             ("本条样本没有 outcome（搜索阶段不记站点级结论）——无决策可判",),
             cause=CAUSE_DATA,
+            subcause=SUB_OUTCOME_MISSING,
         )
 
     branch = _of(outcome, "branch", None)
@@ -975,6 +1098,7 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
                 "决策树无法核对分支与判断点的配套关系，先重跑 build 再判"
             )
             cause = CAUSE_DATA
+            subcause = SUB_QUESTION_ABSENT
         elif branch == "unresolved":
             # ``unresolved`` 是**过程级出口**：预算 / 超时 / 后端 / 契约 /
             # 导航 / 快照 / 拦截 / 前置事实降级。判断点**从未被问到**，
@@ -993,6 +1117,7 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
                     "重跑 build 补不出当时没记的字段，只能重采"
                 )
                 cause = CAUSE_DATA
+                subcause = SUB_EXIT_FIELDS_ABSENT
             else:
                 stage = str(_of(outcome, "exit_stage", "") or "")
                 signal = str(_of(outcome, "exit_signal", "") or "") or "none"
@@ -1007,6 +1132,7 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
                         "不是老批次缺字段；先核采集口径再判"
                     )
                     cause = CAUSE_INSTRUMENTATION
+                    subcause = SUB_RECORD_POINT_MISSING
                 else:
                     axes = [stage, signal]
                     if intended:
@@ -1019,16 +1145,28 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
                         "本维不出分（不是缺字段：能核的是决策，不是过程）"
                     )
                     cause = CAUSE_NO_DECISION
+                    subcause = SUB_PROCESS_NO_DECISION
         else:
             # 有题分支却空 question ⇒ 记录点没传 ``decision``（或传了空
             # 判断点）。这是**采集口径**问题，不是数据缺失，也不是
             # 「本来就没判断点」。
+            #
+            # ℹ️ ``branch is None``（记成功）在**代码路径上**也走这一支：
+            # 守卫在配对检查**之前**，而「成功只认 player.ok」那条判定要
+            # 等守卫放行以后才执行。实测本仓根目录那 280 份老档（2026-11-30
+            # 全量重跑）里这一类**零命中**——642 条空 question 全是
+            # ``unresolved``，所以它今天不是读数瓶颈，只是一颗顺序雷：
+            # 记录点哪天漏传 decision，**正样本会整维不出分**，而入库的
+            # 正是正样本。守这个的是上面「只有 player.ok 才算成功」那条
+            # 分支，本注释不替代它。
             why = (
                 f"分支 {branch!r} 的 question 为空且不在无题允许表里——"
                 "记录点可能没传 decision，先核采集口径再判"
             )
             cause = CAUSE_INSTRUMENTATION
-        return D5Verdict(None, "undetermined", (), (why,), cause=cause)
+            subcause = SUB_RECORD_POINT_MISSING
+        return D5Verdict(None, "undetermined", (), (why,), cause=cause,
+                         subcause=subcause)
 
     checks = (
         _check_branch_matches_question(question, branch),
@@ -1066,7 +1204,7 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
         return D5Verdict(None, "undetermined", checks, tuple(reasons + [
             f"{len(unresolved)}/{len(checks)} 项无法核实——本维不出分"
             f"（补证据或扩词表，不要先扣轨迹的分）",
-        ]), cause=CAUSE_DATA)
+        ]), cause=CAUSE_DATA, subcause=SUB_ITEM_UNVERIFIABLE)
     return D5Verdict(5, "scored", checks, tuple(reasons))
 
 
@@ -1082,5 +1220,12 @@ __all__ = [
     "BLOCK_CLAIM_BRANCHES",
     "MERGED_BLOCK_BRANCH",
     "EVIDENCE_CONFLICT_TIER",
+    "SUBCAUSES",
+    "SUB_OUTCOME_MISSING",
+    "SUB_QUESTION_ABSENT",
+    "SUB_EXIT_FIELDS_ABSENT",
+    "SUB_PROCESS_NO_DECISION",
+    "SUB_RECORD_POINT_MISSING",
+    "SUB_ITEM_UNVERIFIABLE",
     "score_d5",
 ]

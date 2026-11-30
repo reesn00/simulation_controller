@@ -581,9 +581,56 @@ class Test评估CLI归因分栏:
         assert st["undetermined"] == 1
         assert st["undetermined_by_cause"] == {CAUSE_LLM: 1}
 
+    def test_子因与核不了节点进读数(self, tmp_path, monkeypatch):
+        """D-5 的 ``cause=data`` 一栏同时装着「重跑 build 能治」「只能重采」
+        「改聚合口径能治」三堆——不拆开，⑥ 的重打代价无从判断。
+
+        ⚠️ 这两个键**只进读数、不改分流**：``undetermined_by_subcause`` 是
+        ``undetermined_by_cause`` 的再分，不是第三档，所以不进任何求和。
+        """
+        from trajectory_pipeline.evaluation import cli as ecli
+
+        (tmp_path / "T001__r1.json").write_text(
+            json.dumps({"task_id": "T001", "run_id": "r1"}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(ecli, "split_archive", lambda p: [self._fake_sample()])
+
+        class _V:
+            def __init__(self, subcause, nodes):
+                self.score = None
+                self.kind = "undetermined"
+                self.reasons = ("项核不了",)
+                self.is_veto = False
+                self.cause = CAUSE_DATA
+                self.subcause = subcause
+                self.unverified_nodes = nodes
+
+            def to_json(self):
+                return {"dimension": "D-5", "score": None,
+                        "kind": "undetermined", "cause": self.cause,
+                        "subcause": self.subcause,
+                        "unverified_nodes": list(self.unverified_nodes)}
+
+        monkeypatch.setitem(
+            ecli.SCORERS, "d5",
+            lambda s: _V("item_unverifiable", ("分支与判断点相容",)),
+        )
+        summary, _rows = ecli.evaluate(tmp_path, ["d5"])
+        st = summary["dimensions"]["d5"]
+        assert st["undetermined_by_cause"] == {CAUSE_DATA: 1}
+        assert st["undetermined_by_subcause"] == {"item_unverifiable": 1}
+        # ⑤（树上缺口）与⑥（证据缺件）在 verdict 层同形，靠节点名分开
+        assert summary["unverifiable_node_combos"] == {"分支与判断点相容": 1}
+        # ⚠️ 子因不进求和：它必须恰好等于 undetermined，不能多出第三档
+        assert sum(st["undetermined_by_subcause"].values()) == st["undetermined"]
+
     def test_代码判据缺判归数据侧(self, tmp_path, monkeypatch):
-        """D-4/D-5/D-6 的 verdict **没有** ``cause`` 字段 ⇒ 归「数据侧」
-        （事实缺失）——不然「数据判不出」那一栏会被算成空。"""
+        """D-4 / D-6 的 verdict **没有** ``cause`` 字段 ⇒ 归「数据侧」
+        （事实缺失）——不然「数据判不出」那一栏会被算成空。
+
+        （D-5 自 2026-11-23 起带 ``cause``、2026-11-30 起再带 ``subcause``，
+        所以下面这条只钉没有这两张表的维度。）"""
         from trajectory_pipeline.evaluation import cli as ecli
 
         (tmp_path / "T001__r1.json").write_text(
