@@ -51,12 +51,11 @@ import re
 from typing import Mapping
 
 #: rubric 文档（与代码同版本控制）。解析它的 ``**版本**: vN`` 行。
-RUBRIC_DOC = (
-    pathlib.Path(__file__).resolve().parents[2]
-    / "docs"
-    / "设计方案"
-    / "在线视频场景rubric.md"
-)
+#:
+#: ⚠️ **它与本模块同处一个目录**（``evaluation/scorers/``）——判分标准
+#: 与判分代码放在一处：改标准的人必然看到读它的代码，而「代码读的是
+#: 哪份标准」由**同目录**回答，不靠一条会漂的路径字符串。
+RUBRIC_DOC = pathlib.Path(__file__).resolve().parent / "在线视频场景rubric.md"
 
 #: 当前 rubric 版本。**改 rubric 必须同时改这里**（contract test 盯着）。
 RUBRIC_VERSION = "1.4"

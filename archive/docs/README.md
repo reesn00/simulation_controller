@@ -12,7 +12,7 @@
 > |---|---|
 > | 开发规则 / 流程纪律 | 仓库根 [`AGENTS.md`](../../AGENTS.md) |
 > | 软件核心架构 | [`trajectory_pipeline/docs/01-架构总览.md`](../../trajectory_pipeline/docs/01-架构总览.md) |
-> | 判分标准本体 | [`trajectory_pipeline/docs/设计方案/在线视频场景rubric.md`](../../trajectory_pipeline/docs/设计方案/在线视频场景rubric.md) |
+> | 判分标准本体 | [`trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md`](../../trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md) |
 >
 > 代码与契约的权威在实现里：`trajectory_pipeline/assembler/schema.py`、
 > `trajectory_pipeline/tests/contract/`、`trajectory_pipeline/toolcatalog/`。
@@ -43,7 +43,7 @@
 |---|---|
 | `AGENTS.md` | 现行开发规则与流程纪律的唯一来源。 |
 | `CLAUDE.md` | 工具自动加载入口机制，不是第二份规范。 |
-| `trajectory_pipeline/docs/设计方案/在线视频场景rubric.md` | **代码活契约**：`evaluation/scorers/rubric_version.py` 的 `RUBRIC_DOC` 按路径读它，`tests/contract/test_rubric_traceability.py` 比对版本号，`scorers/rubric_changelog.py` 解析它的变更记录表。归档它 = 把活契约放进禁引区，与代码引用自相矛盾。 |
+| `trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md` | **代码活契约**：`evaluation/scorers/rubric_version.py` 的 `RUBRIC_DOC` 按路径读它，`tests/contract/test_rubric_traceability.py` 比对版本号，`scorers/rubric_changelog.py` 解析它的变更记录表。归档它 = 把活契约放进禁引区，与代码引用自相矛盾。 |
 | `trajectory_pipeline/evaluation/golden/data/url_gold_conflicts.md` | **代码读写**：`golden/builder.py` 刷新事实块，人填两列结论。 |
 | `trajectory_pipeline/evaluation/golden/data/triage/README.md` | 数据区附属说明，与其 `triage.jsonl` 同处。 |
 | `trajectory_pipeline/research/`（脚本与证据） | 被 `tests/unit/test_hardfail_criteria.py` 等 import，是**代码**不是文档。 |

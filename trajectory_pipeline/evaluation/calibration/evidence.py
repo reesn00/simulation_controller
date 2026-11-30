@@ -767,7 +767,7 @@ def clauses_markdown(clauses: Mapping[str, str], wanted: Sequence[str] | None = 
     out = [
         "# 分诊用的尺子（rubric 条款原文）",
         "",
-        "⚠️ **现读生成**：条款原文来自 `docs/设计方案/在线视频场景rubric.md`，"
+        "⚠️ **现读生成**：条款原文来自 `evaluation/scorers/在线视频场景rubric.md`，"
         "**没有抄第二份**——条款改了重跑 `worklist build` 即可。",
         "",
         "看哪几条：D-10 判「结论与 ground truth 一致」（比**什么**）；"

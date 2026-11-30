@@ -79,7 +79,7 @@ rubric 的 4 档锚点在机器侧没有落点 ⇒ 记 M-34。
 
 ## 外部依据（判读时用到的既有裁定，不是本脚本的发明）
 
-- `rubric v1.2`：`docs/设计方案/在线视频场景rubric.md` 的 D-2/D-4/D-5/D-6 规格卡。
+- `rubric v1.2`：`evaluation/scorers/在线视频场景rubric.md` 的 D-2/D-4/D-5/D-6 规格卡。
 - `docs/07-人工复核与判读手册.md` §7.1–§7.3：四维判据表、三栏取值。
 - `executor/branches.py::BRANCH_PRECONDITION`：分支前置事实。
 - **H-15（owner 2026-10-21）**：没观测到拦截特征 ⇒ 兜底落 `unresolved`，

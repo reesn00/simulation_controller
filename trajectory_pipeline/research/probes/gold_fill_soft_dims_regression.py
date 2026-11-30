@@ -58,7 +58,7 @@ v8 没覆盖的新形态（新记法、新分支）在下面单独说明。
 
 ## 口径出处（与 v8 同一套，主人可否决）
 
-- rubric v1.2 规格卡（D-2/D-4/D-5/D-6）＝ `docs/设计方案/在线视频场景rubric.md`
+- rubric v1.2 规格卡（D-2/D-4/D-5/D-6）＝ `evaluation/scorers/在线视频场景rubric.md`
 - 手册 §7.2/§7.2.1 的四维判据与七条判读口径
 - `executor/branches.py::BRANCH_PRECONDITION`（分支前置事实）
 - H-15 / H-16 / H-17（owner 2026-10-21）、M-30（URL 级裁定）、

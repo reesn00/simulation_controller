@@ -10,7 +10,7 @@
 |---|---|
 | [`AGENTS.md`](AGENTS.md) | 开发规则、流程纪律、安全红线 —— **动手前先读** |
 | [`trajectory_pipeline/docs/01-架构总览.md`](trajectory_pipeline/docs/01-架构总览.md) | 模块地图、控制流、四个判断点、失败分支全集 |
-| [`trajectory_pipeline/docs/设计方案/在线视频场景rubric.md`](trajectory_pipeline/docs/设计方案/在线视频场景rubric.md) | 判分标准本体 |
+| [`trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md`](trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md) | 判分标准本体 |
 
 **事实以代码为准**：数据契约看 `trajectory_pipeline/assembler/schema.py` 与
 `trajectory_pipeline/tests/contract/`；工具声明看 `trajectory_pipeline/toolcatalog/`；

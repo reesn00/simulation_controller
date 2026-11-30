@@ -187,7 +187,7 @@ CODE_ONLY_BRANCHES: frozenset[str] = frozenset(
     }
 )
 
-#: rubric v1.1 D-5 **决策树上的节点**（在线视频场景rubric.md §D-5）。
+#: rubric v1.1 D-5 **决策树上的节点**（`evaluation/scorers/在线视频场景rubric.md` §D-5）。
 #:
 #: 只有落在这几个分支之一，才谈得上「分支走没走对」；落在其外的分支是
 #: 「树上没有节点」——**不是判错**，是「这条分支当前无法用决策树核对」。

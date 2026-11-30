@@ -68,7 +68,7 @@
 |---|---|
 | **本文件** `AGENTS.md` | 开发规则、流程纪律、安全红线 |
 | [01-架构总览](trajectory_pipeline/docs/01-架构总览.md) | 模块地图、依赖方向、控制流、判断点、分支、persona 与 v1 目录职责 |
-| [在线视频场景 rubric](trajectory_pipeline/docs/设计方案/在线视频场景rubric.md) | 唯一判分标准本体 |
+| [在线视频场景 rubric](trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md) | 唯一判分标准本体（与评分代码同处 `evaluation/scorers/`） |
 
 **事实以代码为准，不以文档为准**：数据契约看 `trajectory_pipeline/assembler/schema.py` 与
 `trajectory_pipeline/tests/contract/`；工具声明看 `trajectory_pipeline/toolcatalog/`；
