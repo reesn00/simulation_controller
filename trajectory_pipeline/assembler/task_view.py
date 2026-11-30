@@ -35,9 +35,9 @@ import**——交接面是格式不是对象）：
 
 4. **P1 observation 是取证态**（full 6000 字符 / 80 元素 / 200 链接），
    经 :func:`~trajectory_pipeline.assembler.observation_view.render`
-   裁到训练态再经 :func:`~trajectory_pipeline.assembler.views.render_observation`
-   排版——与 P3 同款裁剪口径（320/10/4），只是 T 这边**自己跑一遍裁剪**，
-   而 P3 那边是从 P2 已裁好的形态接过来。
+   渲染训练观察再经 :func:`~trajectory_pipeline.assembler.views.render_observation`
+   排版——默认完整保留 P1 原文；只有 semantic 模式且旁挂有效时才按模型
+   选择逐字删除噪声与冗余。
 
 5. **观察 / 动作 / 思考逐步对齐**（同 P3 第 6 条判断）。``infrastructure``
    步整步跳过——消息流里不存在的动作不该占号（与 P3 第 2 条判断同款）。
@@ -344,10 +344,8 @@ def _render_observation_text(obs: Mapping[str, Any]) -> str:
         if trunc.get("view"):
             which.append("本次裁剪")
         parts.append(f"[内容不完整: {'、'.join(which)}]")
-    # ⚠️ **语义模式不出现 `[内容不完整: …]`**（H-41 阶段 2 · 方案 26）：
-    # 语义模式下 ``truncated.view`` 恒 false ⇒ 这一支不触发 ⇒「模型挑过的」
-    # 与「被规则裁掉的」在文本上**分得开**。回退时 ``truncated.view``
-    # 被强制为真 ⇒ 回退的那条**会**出现本标记（诚实记账）。
+    # 新渲染器的 ``truncated.view`` 恒 false，语义回退也完整保留原文。
+    # 只有读取带 ``view=True`` 的旧存档时才出现本标记，用于兼容历史证据。
     return "\n\n".join(parts)
 
 
@@ -358,12 +356,12 @@ def _render_observation(
     keep: Sequence[str] = (),
     action_error: str = "",
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> str:
     """P1 取证态 observation → 训练态文本。
 
-    两段：① 经 :func:`observation_view.render` 把 P1 的 full body_text /
-    200 元素 / 200 链接裁到 P3 同款训练态（320/10/4）；② 再经
+    两段：① 经 :func:`observation_view.render` 完整保留 P1 原文，
+    semantic 模式仅在旁挂有效时逐字删除模型选出的噪声与冗余；② 再经
     :func:`_render_observation_text` 排版成 ``标题：... 网址：...`` 形态。
 
     ⚠️ **元素/链接数是 200 / 200**（H-41 阶段 1：落盘层上限由 80 抬到
@@ -431,7 +429,7 @@ def _screened_task_steps(
     archive: Mapping[str, Any],
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> tuple[list[_TaskStep], screen.Screening]:
     """整条 run 的可见步 + 训练筛选（死循环剔出 / 重复标记）。
 
@@ -711,7 +709,7 @@ def to_task_messages(
     archive: Mapping[str, Any],
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> list[dict[str, Any]]:
     """通用 ``{role, content}`` 序列（per-Run 完整对话流）。
 
@@ -772,7 +770,7 @@ def to_task_openai_messages(
     archive: Mapping[str, Any],
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> list[dict[str, Any]]:
     """OpenAI function-calling 形态（per-Run）。
 
@@ -1043,7 +1041,7 @@ def to_task_meta(
     *,
     source_archive: str = "",
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> dict[str, Any]:
     """元数据（per-Run）。训练代码不看它，人工复核与批次筛选看它。
 
@@ -1295,7 +1293,7 @@ def build_task_view(
     source_archive: str = "",
     include_legacy: bool = False,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> TaskViewRenderResult:
     """把一份 P1 JSON dict 渲染成 T 视图 dict + 落盘到 storage。
 
@@ -1319,7 +1317,7 @@ def build_task_view(
             （owner 裁定 2026-11-10）：默认**不重渲染**——否则清过的
             legacy 池会自己长回来。按需重建旧批次时显式传 True。
         refined: **精炼旁挂索引**（方案 25）——``{候选集哈希: 一条记录}``。
-            有它时观察正文按模型选出的行重建（保真口径与规则裁剪同款）。
+            有它且 ``mode="semantic"`` 时按模型选出的项逐字重建。
             **三处同款传**（messages / openai.messages / meta），否则两段
             投影与 meta 的训练筛选账会分叉。
 
@@ -1474,7 +1472,7 @@ def build_all_task_views(
     include_legacy: bool = False,
     prune_stale: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> TaskViewBatchReport:
     """读一整个 P1 目录，逐份渲染 T 视图并落盘。
 
@@ -1517,10 +1515,10 @@ def build_all_task_views(
             拿它清点会把**别的批次**的视图当残留移走⇒ 只有**整批重建**
             （名单 = 全部存档）才该开。
         refined_dir: **精炼旁挂目录**（方案 25）。``None`` = 不做精炼
-            （默认，行为与今天逐字一致）；给了就按存档名逐份读旁挂，
-            读不到 = 那份没精炼过 ⇒ 那份走规则裁剪。
-        mode: **渲染模式**（H-41 阶段 2）：``capped``（默认，规则裁剪）
-            或 ``semantic``（模型选，**不截**；需要配 ``refined_dir``）。
+            （默认）；给了就按存档名逐份读旁挂，读不到 = 那份没精炼过
+            ⇒ 完整保留原文。
+        mode: **渲染模式**：``full``（默认，完整保留原文）或 ``semantic``
+            （模型只做删除，失败回退原文；需要配 ``refined_dir``）。
 
     Returns:
         :class:`TaskViewBatchReport`——一次返回整批 ``TaskViewRenderResult``。

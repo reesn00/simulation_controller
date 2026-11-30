@@ -190,6 +190,29 @@ class TestP1指定:
         assert rc == 0
 
 
+class Test渲染模式:
+    @pytest.mark.parametrize("semantic", [False, True])
+    @pytest.mark.parametrize("single_file", [False, True])
+    def test_task_view模式传到单步观察(self, tmp_path, semantic, single_file):
+        body = "甲" * 1000
+        arc = _archive(steps=[{
+            "action": {"tool": "goto", "params": {"url": "https://s.test"},
+                       "origin": "model", "target": None},
+            "observation": _obs("https://s.test", body_text=body), "error": "",
+            "rationale": None,
+        }])
+        p = _write_batch(tmp_path, arc) / "T001__a1.json"
+        kwargs = {"p1": [str(p)]} if single_file else {"all": True}
+        assert cli.cmd_task_view(_ns(
+            out=str(tmp_path), mode="semantic" if semantic else "full", **kwargs,
+        )) == 0
+        payload = json.loads((tmp_path / "task_views" / "T001__a1.json")
+                             .read_text(encoding="utf-8"))
+        rendered = json.dumps(payload, ensure_ascii=False)
+        assert body in rendered
+        assert "本次裁剪" not in rendered
+
+
 # ── 3. 默认不覆盖 / --overwrite 重建 ──────────────────────────────
 
 

@@ -1532,15 +1532,19 @@ class Test读原语:
         assert orchestrator.OBS_READ_ELEMENT_LIMIT == al._READ_ELEMENT_LIMIT
         assert orchestrator.OBS_READ_LINK_LIMIT == al._READ_LINK_LIMIT
 
-    def test_训练视图的读窗口不宽于读回的量(self):
-        """训练视图可以再压（R1 的噪声剔除），但**不能比读回来的宽**——
-        宽了就是在承诺模型看过它没看过的东西。"""
+    async def test_训练视图不承诺超出采集窗口的内容(self):
         from trajectory_pipeline.assembler import observation_view
         from trajectory_pipeline.executor import agent_loop as al
 
-        assert observation_view.VIEW_READ_BODY_CHARS <= al._READ_BODY_CHARS
-        assert observation_view.VIEW_READ_ELEMENTS <= al._READ_ELEMENT_LIMIT
-        assert observation_view.VIEW_READ_LINKS <= al._READ_LINK_LIMIT
+        obs = observation_view.render({
+            "read": "interactive", "body_text": "",
+            "interactive_elements": [
+                {"role": "link", "name": f"入口{i}"} for i in range(al._READ_ELEMENT_LIMIT)
+            ],
+            "links": [],
+        })
+        assert len(obs["interactive_elements"]) == al._READ_ELEMENT_LIMIT
+        assert obs["truncated"]["view"] is False
 
 
 # ═══════════════════════════════════════════════════════════════════════

@@ -13,9 +13,8 @@
    ``tests/contract/test_p2_contract.py::TestNoExecutorImport`` 用 AST 强制。
 3. **训练态观察走 :mod:`~trajectory_pipeline.assembler.observation_view`，
    不重新发明裁剪。** P1 是**取证态**（正文预算 200000 字符、200 元素、
-   200 链接——H-41 阶段 1 抬上来的数），P2 是**训练态**（``capped`` 模式：
-   320 字摘要 / 10 元素 / 4 链接，方案 23 R1；``semantic`` 模式：**模型选**、
-   **不截**，方案 26）。两边各取
+   200 链接——H-41 阶段 1 抬上来的数），P2 是**训练态**（默认 ``full``
+   完整保留 P1；``semantic`` 模式由模型删除噪声、重复和冗余）。两边各取
    所需，但裁剪规则只在 observation_view 一处。builder 调 ``render()``，
    不调 ``view.limits``。
    ⚠️ **观察是「渲染完再交给 ``to_json``」的**（方案 26 §6.3 #10）：
@@ -133,13 +132,13 @@ class RenderCounts:
     """**渲染模式**的记账（报表上必须看得见）。
 
     ⚠️ **语义模式整批静默回退**是本仓库最贵的那类 bug：回退后的产物与
-    ``capped`` **逐字一致** ⇒ 报表上看不出异常 ⇒ 读的人以为「语义渲染
+    ``full`` **逐字一致** ⇒ 报表上看不出异常 ⇒ 读的人以为「语义渲染
     跑过了」，真相是「一条都没走通」。⇒ 回退**必须**单独计数并印出来
     （方案 26 §6.3 的「报账」纪律）。
 
     - ``total``：渲染出来的观察条数；
     - ``semantic``：**真走了语义渲染**的条数（模型选的内容进了语料）；
-    - ``fallback``：**请求了语义模式但回退规则裁剪**的条数。
+    - ``fallback``：**请求了语义模式但完整保留原文**的条数。
     """
 
     total: int = 0
@@ -189,7 +188,7 @@ class ArchiveBuildResult:
     #: 这份名单是 H-33 清点交付目录的**唯一依据**。
     produced_ids: tuple[str, ...] = ()
     #: **语义渲染的记账**（H-41 阶段 2）。⚠️ **回退必须单独计数**——
-    #: 回退后的产物与 ``capped`` 逐字一致，混进别的计数里就分不出来
+    #: 回退后的产物与 full 模式 逐字一致，混进别的计数里就分不出来
     #: 「跑过了」与「压根没跑通」。
     semantic_observations: int = 0
     semantic_fallbacks: int = 0
@@ -225,7 +224,7 @@ class BuildReport:
     #: **语义渲染的观察条数**（H-41 阶段 2）：真走了语义渲染的条数。
     total_semantic_observations: int = 0
     #: **语义渲染回退的条数**（H-41 阶段 2）：请求了语义模式但**回退
-    #: 规则裁剪**的条数。⚠️ 独立一行——回退的产物与 ``capped`` 逐字一致，
+    #: 完整保留原文**的条数。⚠️ 独立一行——回退的产物与 full 模式 逐字一致，
     #: 混进别的计数里就分不出「跑过了」与「压根没跑通」。
     total_semantic_fallbacks: int = 0
     #: **因「不在本轮名单」被移进隔离区**的样本 id（H-33）。
@@ -297,14 +296,13 @@ def _sample_to_json(
     sample: Sample,
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> dict[str, Any]:
     """把 :class:`Sample` 序列化成可落盘 dict。
 
-    训练态观察是 :func:`observation_view.render` 的产物——P1 全文元素
-    在这里裁到 ``VIEW_BODY_CHARS / VIEW_ELEMENTS / VIEW_LINKS``，
-    裁剪项如实带进 ``limits``。**不**直接 ``sample.to_json()`` 的
-    ``observations`` 字段，因为那条会保留 P1 全文——而 P2 是给模型看的，
+    训练态观察是 :func:`observation_view.render` 的产物——默认完整保留
+    P1 正文、元素和链接，语义模式只按模型选择逐字删除。**不**直接
+    ``sample.to_json()`` 的 ``observations`` 字段，因为那条会保留 P1 全文——而 P2 是给模型看的，
     不是给门禁看的。
 
     ⚠️ **观察是「渲染完再交给 to_json」的**（H-41 阶段 2 · 方案 26 §6.3
@@ -319,12 +317,13 @@ def _sample_to_json(
     - ``keep``：**下一个可见动作的目标**——限量不许把它裁掉；
     - ``action_error``：本步动作的失败原因——与采集降级分列。
 
-    ``refined`` 是**精炼旁挂索引**（方案 25）：按**键**定位（语义模式 = 候选集哈希 / 规则模式 = 正文哈希）。
-    有它时正文按模型选出的行重建（保真口径与规则裁剪同款，见
-    :func:`trajectory_pipeline.assembler.observation_view.render`）。
+    ``refined`` 是**精炼旁挂索引**：按候选集哈希定位。
+    有它且 ``mode="semantic"`` 时，按模型选择逐字重建；不可用则整条
+    回退完整原文。见
+    :func:`trajectory_pipeline.assembler.observation_view.render`。
 
-    ``mode`` 是**渲染模式**（H-41 阶段 2）：``capped``（默认，规则裁剪）
-    或 ``semantic``（模型选，**不截**）。
+    ``mode`` 是**渲染模式**：``full``（默认，完整保留原文）或
+    ``semantic``（模型只做删除，失败回退原文）。
     """
     raw_observations = list(sample.observations)
     focus = (sample.title,) if sample.title else ()
@@ -348,25 +347,15 @@ def _sample_to_json(
 
 
 def _count_render_modes(observations: Any) -> RenderCounts:
-    """数这份样本里**真走了语义渲染**与**回退了规则裁剪**的观察条数。
-
-    ⚠️ **回退必须能被看见**：回退后的观察与 ``capped`` **逐字一致**
-    ⇒ 不单独计数的话，「语义渲染跑过了」与「压根没跑通」在报表上
-    **长得一模一样**（方案 26 §6.3 的「报账」纪律）。
-
-    ⚠️ ``view_mode`` 记的是**请求的模式**，``semantic_fallback`` 记的是
-    **这一条有没有回退**——两个字段一起才说得清「这一条到底是什么」。
-    """
+    """数语义优化成功与回退完整原文的观察条数。"""
     total = semantic = fallback = 0
     for obs in observations or ():
         if not isinstance(obs, Mapping):
             continue
         total += 1
-        if obs.get("view_mode") != observation_view.VIEW_MODE_SEMANTIC:
-            continue
         if obs.get("semantic_fallback"):
             fallback += 1
-        else:
+        elif obs.get("view_mode") == observation_view.VIEW_MODE_SEMANTIC:
             semantic += 1
     return RenderCounts(total=total, semantic=semantic, fallback=fallback)
 
@@ -376,7 +365,7 @@ def _write_one(
     target_dir: Path,
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> tuple[bool, str | None, RenderCounts]:
     """写一条样本到 ``target_dir / <sample_id>.json``。
 
@@ -507,7 +496,7 @@ def build_from_archive(
     era_filter: str = ERA_ALL,
     include_legacy: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> ArchiveBuildResult:
     """把一份 P1 存档切成 N 条样本并落盘。
 
@@ -529,9 +518,9 @@ def build_from_archive(
         refined_dir: **精炼旁挂目录**（方案 25）。``None`` = 不做精炼
             （默认，行为与今天逐字一致）；给了就按**存档名**读旁挂
             （``<refined_dir>/<archive>.json``），读不到 = 这份没精炼过
-            ⇒ 这份走规则裁剪。
-        mode: **渲染模式**（H-41 阶段 2）：``capped``（默认，规则裁剪）
-            或 ``semantic``（模型选，**不截**；需要配 ``refined_dir``）。
+            ⇒ 这份保留完整原文。
+        mode: **渲染模式**：``full``（默认，完整保留原文）或
+            ``semantic``（模型只做删除，失败回退原文）。
 
     Returns:
         单份存档的落盘结果。**异常只发生在档本身坏到切不出**（已
@@ -545,7 +534,7 @@ def build_from_archive(
 
     name = p.name
     #: **精炼旁挂**（方案 25）：读不到就是没精炼过（旁挂是派生物，
-    #: 坏了就当没有）⇒ 这份走规则裁剪，行为与今天逐字一致。
+    #: 坏了就当没有）⇒ 这份走完整保留原文，行为与今天逐字一致。
     refined = refine_sidecar.load_index(refined_dir, name)
     split = _split_one(p)
     samples = list(split.samples)
@@ -561,7 +550,7 @@ def build_from_archive(
     #: :attr:`ArchiveBuildResult.produced_ids` 的口径说明。
     produced: list[str] = []
     #: **语义渲染的记账**（H-41 阶段 2）：真走了语义渲染的条数 与
-    #: **回退了规则裁剪**的条数。⚠️ 分两笔——回退后的产物与 ``capped``
+    #: **回退了完整保留原文**的条数。⚠️ 分两笔——回退后的产物与 full 模式
     #: 逐字一致，混在一起就看不出「语义渲染到底跑没跑通」。
     semantic_observations = 0
     semantic_fallbacks = 0
@@ -673,7 +662,7 @@ def build_all(
     include_legacy: bool = False,
     prune_stale: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
 ) -> BuildReport:
     """把一批 P1 存档全切全落。
 
@@ -702,7 +691,7 @@ def build_all(
             （名单 = 全部存档）才该开。
         refined_dir: **精炼旁挂目录**（方案 25）。``None`` = 不做精炼
             （默认，行为与今天逐字一致）；给了就按**存档名**逐份读旁挂，
-            读不到 = 那份没精炼过 ⇒ 那份走规则裁剪。
+            读不到 = 那份没精炼过 ⇒ 那份保留完整原文。
         mode: **渲染模式**（H-41 阶段 2）：同 :func:`build_from_archive`。
 
     Returns:
@@ -743,7 +732,7 @@ def build_all(
     total_judgement_untrusted = 0
     total_user_prompt_missing = 0
     #: **语义渲染的记账**（H-41 阶段 2）：真走了语义渲染的观察条数 与
-    #: **回退了规则裁剪**的条数。⚠️ 分两笔——回退后的产物与 ``capped``
+    #: **回退了完整保留原文**的条数。⚠️ 分两笔——回退后的产物与 full 模式
     #: 逐字一致，混在一起就看不出「语义渲染到底跑没跑通」。
     total_semantic_observations = 0
     total_semantic_fallbacks = 0
@@ -889,7 +878,7 @@ def build_failclosed_from_archive(
     root: str | Path | None = None,
     overwrite: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
     cut_modes: Sequence[str] = failclosed.CUT_MODES,
 ) -> FailClosedBuildResult:
     """把一份 P1 存档切成**缺件负样本**并落盘。
@@ -904,7 +893,7 @@ def build_failclosed_from_archive(
         refined_dir: **精炼旁挂目录**（方案 25 / H-41 阶段 2）。给了就按
             存档名读旁挂 ⇒ 缺件样本的观察与主池**同一套渲染口径**
             （否则两批语料不可比）。
-        mode: **渲染模式**（H-41 阶段 2）：``capped`` / ``semantic``。
+        mode: **渲染模式**：``full`` / ``semantic``。
         cut_modes: 造哪几种缺件（默认三种全造）。
 
     Returns:
@@ -972,7 +961,7 @@ def build_failclosed_all(
     overwrite: bool = False,
     archive_filter: Sequence[str] | None = None,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_CAPPED,
+    mode: str = observation_view.VIEW_MODE_FULL,
     cut_modes: Sequence[str] = failclosed.CUT_MODES,
 ) -> tuple[FailClosedBuildResult, ...]:
     """整批造**缺件负样本**。

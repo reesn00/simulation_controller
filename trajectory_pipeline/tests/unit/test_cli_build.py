@@ -116,6 +116,22 @@ class Test默认不覆盖:
                    .read_text(encoding="utf-8"))
 
 
+class Test渲染模式:
+    @pytest.mark.parametrize("semantic", [False, True])
+    def test_build模式传到P2和P3(self, tmp_path, semantic):
+        body = "甲" * 1000
+        _write_batch(tmp_path, _archive(search_observation=_obs(
+            "https://s.test", body_text=body,
+        )))
+        assert cli.cmd_build(_ns(out=str(tmp_path), mode="semantic" if semantic else "full")) == 0
+        sample = json.loads((tmp_path / "samples" / "T001__a1.json")
+                            .read_text(encoding="utf-8"))
+        assert body in json.dumps(sample, ensure_ascii=False)
+        for path in (tmp_path / "views").glob("*.json"):
+            assert json.dumps(json.loads(path.read_text(encoding="utf-8")),
+                              ensure_ascii=False).find("本次裁剪") == -1
+
+
 class Test坏档可见:
     def test_坏档逐条点名(self, tmp_path, capsys):
         """被反爬拦下的 run 产出零条是**正常形态**，

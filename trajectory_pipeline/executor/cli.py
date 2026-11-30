@@ -3686,13 +3686,12 @@ def cmd_build(args: argparse.Namespace) -> int:
     include_legacy = bool(getattr(args, "include_legacy", False))
     # 精炼旁挂（方案 25）：``None`` = 不做精炼（默认，行为与今天逐字一致）。
     refined_dir = getattr(args, "refined_dir", None)
-    # 渲染模式（H-41 阶段 2）：``capped``（默认，规则裁剪）/ ``semantic``
-    # （模型选，**不截**）。⚠️ 语义模式**必须配 ``--refined-dir``——
-    # 没有旁挂就没有模型的选择，整批会**逐字回退**规则裁剪。
+    # 渲染模式：默认 full 完整保留 P1；semantic 用 LLM 选择逐字重建。
+    # 语义旁挂不可用时整条回退 full，不进行规则裁剪。
     mode = (
         observation_view.VIEW_MODE_SEMANTIC
         if getattr(args, "semantic", False)
-        else observation_view.VIEW_MODE_CAPPED
+        else observation_view.VIEW_MODE_FULL
     )
 
     if stage in ("p2", "all"):
@@ -3760,15 +3759,13 @@ def cmd_build(args: argparse.Namespace) -> int:
                   "要么 --rationale-era pre_action 构同口径批次。"
                   "（旧口径样本的闸门记 not_run——跨口径不判）")
         if rep.total_semantic_observations or rep.total_semantic_fallbacks:
-            # ⚠️ **语义渲染的账必须印出来**（H-41 阶段 2）：
-            # 回退后的观察与 ``capped`` **逐字一致** ⇒ 不印的话，
-            # 「语义渲染跑过了」与「压根没跑通」在报表上**长得一模一样**
-            # ⇒ 读的人以为这批语料是模型选的，其实一半是规则裁的。
+            # 回退后的观察与 full 逐字一致，必须单独计数，避免把
+            # 「保留了完整原文」误读成「模型选择成功」。
             print(f"  语义渲染 {rep.total_semantic_observations} 条观察"
                   f"（模型选的内容进了语料）")
             if rep.total_semantic_fallbacks:
                 print(f"  ⚠️ 语义渲染回退 {rep.total_semantic_fallbacks} 条观察"
-                      f"（无旁挂 / 旧协议 / 对不上原文 ⇒ **整条回退规则裁剪**）"
+                      f"（无旁挂 / 旧协议 / 对不上原文 ⇒ **整条回退全文**）"
                       f"——回退的那条**不是**模型选的，"
                       f"查旁挂（`refine --semantic`）与协议版本")
         bad = [a for a in rep.archives if a.sample_count == 0]
@@ -3911,7 +3908,7 @@ def cmd_task_view(args: argparse.Namespace) -> int:
     mode = (
         observation_view.VIEW_MODE_SEMANTIC
         if getattr(args, "semantic", False)
-        else observation_view.VIEW_MODE_CAPPED
+        else observation_view.VIEW_MODE_FULL
     )
     if args.all:
         # 整批：**名单由 select_archives 定**（复核档优先）。直接 glob 会让
@@ -3970,6 +3967,7 @@ def cmd_task_view(args: argparse.Namespace) -> int:
                 archive, root=root, overwrite=overwrite, source_archive=p.name,
                 include_legacy=include_legacy,
                 refined=refine_sidecar.load_index(refined_dir, p.name),
+                mode=mode,
             )
             if rep.written:
                 print(f"  ✓ {rep.trajectory_id} → {p.name}", flush=True)
@@ -3996,23 +3994,21 @@ def cmd_refine(args: argparse.Namespace) -> int:
 
     为什么需要它
     ------------
-    训练视图只有 320 字（方案 23 R1-1），而采集时 agent 看到的是 4000 字
-    全文 ⇒ **训练样本里的动作在训练视图里推不出来**（「点了一个观察里
-    没有的东西」）。规则裁剪按相关度取前 320 字，于是「取前 320 字」
-    这件事本身变成了训练目标的一部分。精炼把它换成「模型选该留的行」，
-    且**只可能漏不可能造**：模型只报行号，文本由渲染层从 P1 原文重建。
+    训练观察默认完整保留 P1 原文，不按字数或条数裁剪。``--semantic``
+    让模型删除明显噪声、重复项和冗余，结果仍从 P1 原文逐字重建；
+    模型只报编号，不改写、不摘要、不补写。
 
     三条口径
     --------
-    - **不选就没有**：候选行本来就在预算内 ⇒ 不发请求（记 ``not_needed``）。
-    - **失败即回退**：解析不出 / 行号越界 / 动作目标没保住 ⇒ 整条作废，
-      渲染层走规则裁剪（**与今天逐字一致**，零回归）。
+    - **有候选才请求**：正文、元素、链接都为空时不发请求。
+    - **失败即回退**：解析不出 / 行号越界 / 动作目标没保住 / 输入预算
+      不能覆盖全部候选 ⇒ 整条作废，渲染层保留完整原文。
     - **旁挂是派生物**：重跑、换模型、整批丢弃都不影响证据链。
 
     批次预算
     --------
     ``--max-calls`` 是**整批**的发请求上限（默认 200）。超了就停，
-    **剩下的档案不精炼**（走规则裁剪）——并且**必须印出来**：
+    **剩下的档案不精炼**（训练观察仍保留全文）——并且**必须印出来**：
     静默少一半是本仓库最贵的那类 bug（报表看不出异常）。
 
     Returns:
@@ -4176,11 +4172,9 @@ def cmd_refine(args: argparse.Namespace) -> int:
                     elements=elem_cands, links=link_cands,
                     semantic=semantic,
                 )
-                calls_used += 1
-                # ⚠️ **只算「真的发了请求」的**（H-39）：``not_needed`` 那条
-                # 走的是同一个 ``refine_body``，它**没发请求** ⇒ 它的失败
-                # 不该算进「请求失败」。
-                attempted += 1
+                if outcome.call:
+                    calls_used += 1
+                    attempted += 1
                 if outcome.source == "failed":
                     failed_attempted += 1
                     fail_reasons[_refine_reason_head(outcome.error)] += 1
@@ -4217,7 +4211,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 "call": dict(outcome.call),
                 # ⚠️ **逐条记协议版本**：渲染层靠它分「这条是三段协议
                 # 产出的」与「这条只选了正文」。老协议只有正文 ⇒ 语义
-                # 渲染不能用它选元素 ⇒ **整条回退规则裁剪**（而不是
+                # 渲染不能用它选元素 ⇒ 整条回退全文。
                 # 「正文用模型的、元素用规则的」那种混口径观察）。
                 "protocol": (
                     refine_sidecar.ENTRY_PROTOCOL
@@ -4232,7 +4226,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
             # 的那类 bug」）。单算一份，报出来。
             print(f"[预算用尽] {path.name} 之后不再精炼"
                   f"（--max-calls {max_calls}）："
-                  f"已算的 {sum(local.values())} 条**不落盘**，走规则裁剪")
+                  f"已算的 {sum(local.values())} 条**不落盘**，训练观察保留全文")
             skipped += 1
             discarded += sum(local.values())
             continue
@@ -4260,8 +4254,8 @@ def cmd_refine(args: argparse.Namespace) -> int:
               f"（建议把 TRAJECTORY_LLM_MAX_TOKENS 设成 "
               f"{refine_refiner.RECOMMENDED_MAX_TOKENS}）")
     if tally["failed"]:
-        print("  ⚠️ 失败的那些**整条作废** ⇒ 渲染层走规则裁剪"
-              "（与没精炼时逐字一致），不是「用了一半」")
+        print("  ⚠️ 失败的那些**整条作废** ⇒ 渲染层保留完整原文"
+              "（不是「用了一半」）")
     if fail_reasons:
         # ⚠️ **失败原因必须分类报出来**（H-39）：「失败 22 条」这句话
         # 不告诉人**是谁**在失败 —— 2026-11-17 实测：后端 key 失效
@@ -4273,18 +4267,18 @@ def cmd_refine(args: argparse.Namespace) -> int:
         print(f"  ⚠️ 失败原因分布：{breakdown}")
     if budget_hit:
         print(f"  ⚠️ 批次预算用尽（--max-calls {max_calls}）："
-              f"剩下的档案**没精炼**，走规则裁剪")
+              f"剩下的档案**没精炼**，训练观察保留全文")
     print(f"  → {out_dir}")
     print("  下一步：build --stage p2 --refined-dir "
           f"{out_dir} / task-view --refined-dir {out_dir}")
     # ⚠️ **一条都没成 ⇒ 退 1**（H-39）：「压根没跑」与「跑了但没成」
     # 必须长得不一样。全部失败时旁挂里的 ``kept`` 全空 ⇒ 渲染层
-    # **全走规则裁剪** ⇒ 产物与没精炼时**逐字一致** ⇒ **报表上完全
+    # **完整保留原文** ⇒ 产物与没精炼时**逐字一致** ⇒ **报表上完全
     # 看不出异常**（这正是设计 §5「没配后端 ⇒ 退 2，不静默跳过」
     # 要防的那类误读，只是这次后端**配了、但 key 失效了**）。
     if attempted and failed_attempted == attempted:
         print(f"  ⛔ 发过请求的 {attempted} 条**全部失败** ⇒ 本批**一条都没精炼**"
-              f"（渲染层会全走规则裁剪，产物与没精炼时逐字一致）")
+              f"（渲染层会保留完整原文）")
         return 1
     return 0
 
@@ -4312,25 +4306,8 @@ def _refine_reason_head(error: str) -> str:
 
 
 def _refine_limit(spec: Any, *, semantic: bool = False) -> int | None:
-    """这条观察的**训练态正文上限**（普通步 320 / 读步 2000）。
-
-    权威在 :mod:`trajectory_pipeline.assembler.observation_view`——
-    这里**转发**而不另写字面量（两份真源必然漂，而漂了不报错：
-    只是精炼按 320 裁、渲染按 2000 放）。
-
-    ⚠️ **语义模式返回 ``None``**（H-41 阶段 2）：语义模式**没有字数
-    上限**——那道顶就是本方案要禁掉的截断。给个数字下去，下游会以为
-    「还有个 320 的顶」，而渲染层**压根没有那道顶** ⇒ 两处口径分叉。
-    """
-    if semantic:
-        return None
-    from trajectory_pipeline.assembler.observation_view import (
-        VIEW_BODY_CHARS,
-        VIEW_READ_BODY_CHARS,
-    )
-
-    read = str((spec.observation or {}).get("read") or "")
-    return VIEW_READ_BODY_CHARS if read == "snapshot" else VIEW_BODY_CHARS
+    """训练视图没有字数上限；保留参数形状供既有调用方透传。"""
+    return None
 
 
 def _refine_inputs(
@@ -4360,9 +4337,7 @@ def _refine_inputs(
     东西 ⇒ 训练样本里出现「模型选了 A、渲染层放进 B」。
     ⇒ 这份候选集**同时是索引键的一部分** ⇒ 两边必须**逐字一致**。
 
-    ⚠️ **语义模式才摆元素 / 链接**（``capped`` 模式的精炼只管正文，
-    行为与今天逐字一致）——而**键也跟着变**（老协议只覆盖正文这一维
-    ⇒ 键只看正文）。
+    ⚠️ **语义模式才摆元素 / 链接**；legacy 模式的精炼只管正文。
     """
     from trajectory_pipeline.common import view_candidates
     from trajectory_pipeline.common.elements import vocabulary_of_archive_elements
@@ -4385,13 +4360,15 @@ def _refine_inputs(
                     raw_elements,
                     vocabulary=vocabulary_of_archive_elements(raw_elements),
                     filter_noise=False,
+                    deduplicate=False,
+                    drop_short=False,
                 )
             ]
         if has_links:
             links = [
                 (c.text, c.href)
                 for c in view_candidates.link_candidates(
-                    raw_links, filter_noise=False,
+                    raw_links, filter_noise=False, deduplicate=False,
                 )
             ]
     return (
@@ -5526,7 +5503,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="**语义渲染**（H-41 阶段 2）：正文 / 元素 / 链接"
                          "**三段都由模型选**，渲染层按模型的选择逐字重建，"
                          "**没有字数硬顶**。需要配 --refined-dir；"
-                         "精炼不可用时**整条回退**规则裁剪（逐字一致）")
+                         "精炼不可用时**整条回退完整原文**，不做规则裁剪")
     bd.set_defaults(func=cmd_build)
 
     tv = sub.add_parser(
@@ -5562,7 +5539,7 @@ def build_parser() -> argparse.ArgumentParser:
     tv.add_argument("--semantic", action="store_true",
                     help="**语义渲染**（H-41 阶段 2）：正文 / 元素 / 链接"
                          "**三段都由模型选**，**没有字数硬顶**。需要配 "
-                         "--refined-dir；精炼不可用时**整条回退**规则裁剪")
+                         "--refined-dir；精炼不可用时**整条回退完整原文**")
     tv.set_defaults(func=cmd_task_view)
 
     rf = sub.add_parser(
@@ -5578,7 +5555,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="旁挂落盘目录（默认 output/pipeline/refined/）")
     rf.add_argument("--max-calls", type=int, default=200,
                     help="**整批**最多发多少次 LLM 请求；0 = 不限。"
-                         "超了就停，剩下的档案走规则裁剪（并显式报出来）")
+                         "超了就停，剩下的档案不精炼（训练观察保留全文，"
+                         "并显式报出来）")
     rf.add_argument("--dry-run", action="store_true",
                     help="只算计划（几份存档、几次请求），不发请求、不写盘")
     rf.add_argument("--semantic", action="store_true",

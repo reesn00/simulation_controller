@@ -5,7 +5,7 @@
 1. **解析**：模型只报行号；输出里混进任何非数字 ⇒ 整条作废
    （「15 是行号还是行数」分不清时，宁可不精炼）；
 2. **保真**：下一步动作的目标必须保住——丢了就是「教模型编目标」；
-3. **回退**：任何一步不对 ⇒ 整条作废，渲染层走规则裁剪；
+3. **回退**：任何一步不对 ⇒ 整条作废，渲染层走完整保留原文；
 4. **旁挂**：写得进、读得出、坏文件当没有（旁挂是派生物，不是证据）。
 """
 
@@ -186,33 +186,23 @@ class Test精炼入口:
         assert out.candidates == 399
         assert out.candidates_shown == 399
 
-    def test_字符预算超了才裁且分两笔账(self):
-        """字符预算真的顶到了 ⇒ 裁掉一些，但**账必须分得开**：
-        ``candidates - candidates_shown`` = 「我们没给它看」，
-        ``candidates_shown - len(lines)`` = 「它看了但不要」。"""
+    def test_字符预算不足时fail_closed且不发请求(self):
         body = "\n".join([f"第{i}行内容" for i in range(1, 20000)])
         client = _FakeClient(reply="1")
         out = refine_refiner.refine_body(client, body, limit=20)
-        assert out.source == "llm"
+        assert out.source == "failed"
+        assert client.calls == []
         assert out.candidates == 19999
-        assert out.candidates_shown < out.candidates, "该被字符预算裁掉一些"
-        assert out.candidates_shown > 0
-        assert out.dropped == out.candidates - len(out.lines)
+        assert out.candidates_shown < out.candidates
+        assert "输入预算不足以覆盖全部候选" in out.error
 
-    def test_动作目标行永远在候选里(self):
-        """保真底线：动作目标行**无条件**入选候选——没给模型看，
-        模型就不可能选它，整条精炼必然作废（白花一次调用）。"""
+    def test_动作目标无法让全部候选进预算时不发请求(self):
         body = "\n".join([f"第{i}行内容" for i in range(1, 20000)])
         client = _FakeClient(reply="1")
-        out = refine_refiner.refine_body(client, body, keep=("第19999行内容",),
-                                         limit=20)
-        assert "第19999行内容" in client.calls[0][1], (
-            "保真底线：动作目标行必须无条件进候选"
-        )
-        # 模型没选它 ⇒ 整条作废。**这恰恰证明它被看见了**——
-        # 看不见就无从丢，压根不会有这条错误。
+        out = refine_refiner.refine_body(client, body, keep=("第19999行内容",), limit=20)
+        assert client.calls == []
         assert out.source == "failed"
-        assert "下一步操作目标没保住" in out.error
+        assert "输入预算不足以覆盖全部候选" in out.error
 
     def test_需不需要精炼的判据与真调用一致(self):
         short = "短正文"
@@ -241,12 +231,15 @@ class Test旁挂:
             refine_sidecar.body_key("正文"): ["正文"],
         }
 
-    def test_版本对不上当没有(self, tmp_path):
-        path = tmp_path / "x.json"
+    def test_v4旧档读侧显式作废(self, tmp_path):
+        path = tmp_path / "x.refined.json"
         path.write_text(
-            '{"schema_version": "refine.v0", "entries": {}}', encoding="utf-8",
+            '{"schema_version": "refine.v4", "entries": {}}', encoding="utf-8",
         )
         assert refine_sidecar.read_sidecar(path) is None
+
+    def test_当前版本是v5(self):
+        assert refine_sidecar.SIDECAR_SCHEMA_VERSION == "refine.v5"
 
     def test_坏JSON当没有(self, tmp_path):
         path = tmp_path / "x.json"
@@ -257,7 +250,7 @@ class Test旁挂:
         assert refine_sidecar.read_sidecar(tmp_path / "nope.json") is None
 
     def test_空保留行不进索引(self):
-        """失败的条目（kept 为空）不进索引——渲染层于是走规则裁剪。"""
+        """失败的条目（kept 为空）不进索引——渲染层于是走完整保留原文。"""
         key = refine_sidecar.selection_key("正文")
         blob = {"schema_version": refine_sidecar.SIDECAR_SCHEMA_VERSION,
                 "entries": {key: {"selection_key": key,
@@ -327,7 +320,7 @@ class Test读P1:
         那一块** ⇒ 正文**天然是空的**。
 
         按老规矩跳过 ⇒ **语义精炼对读步观察完全失效** ⇒ 那一步只能退回
-        规则裁剪（10 / 4 条硬顶）⇒ 正是本方案要禁掉的截断
+        完整保留原文，无法由模型去噪 ⇒ 正是本方案要解决的缺口
         （H-41 阶段 3 实测：19 条真回退里 **15 条**是这一条）。
         """
         archive = {"steps": [{
@@ -591,7 +584,7 @@ class Test输出被截断:
         assert client.calls[1] == refine_refiner.RECOMMENDED_MAX_TOKENS
 
     def test_重试仍截断就整条作废(self):
-        """换预算这条路走到头 ⇒ 整条作废 ⇒ 渲染层走规则裁剪。
+        """换预算这条路走到头 ⇒ 整条作废 ⇒ 渲染层走完整保留原文。
         **绝不「差不多地」用一半**——半个编号表比没有编号表更糟。"""
         client = self._client(finishes=("length", "length"))
         out = refine_refiner.refine_body(client, self.BODY, limit=20)

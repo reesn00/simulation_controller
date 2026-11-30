@@ -188,9 +188,11 @@ class Test观察裁剪:
             (out / "T001__abc123.json").read_text(encoding="utf-8")
         )
         obs = sample["six"]["observations"][0]
-        assert obs["body_chars"] == observation_view.VIEW_BODY_CHARS
-        assert obs["limits"]["body_chars"] == observation_view.VIEW_BODY_CHARS
-        assert obs["limits"]["cropped"] is True
+        assert obs["body_text"] == long_body
+        assert obs["body_chars"] == len(long_body)
+        assert obs["limits"]["body_chars"] is None
+        assert obs["limits"]["cropped"] is False
+        assert obs["truncated"] == {"source": False, "view": False}
 
 
 class Test负样本计数:

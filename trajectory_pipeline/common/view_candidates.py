@@ -59,7 +59,7 @@ def read_blocks(read: str) -> tuple[bool, bool, bool]:
 
     **唯一真源**（H-41 阶段 2）：精炼侧（摆给模型看的候选）与渲染侧
     （最终输出）必须对「这一条观察有哪几块」**完全一致**——否则模型
-    选了渲染层压根不渲染的东西 ⇒ 逐字核对不过 ⇒ 整条回退规则裁剪
+    选了渲染层压根不渲染的东西 ⇒ 逐字核对不过 ⇒ 整条回退完整原文
     （白跑一次调用，还多一条「模型不听话」的假账）。
 
     ⚠️ 读步只渲染**被读的那一块**（方案 23 R4-1）：``snapshot`` 只留正文、
@@ -93,6 +93,8 @@ def element_candidates(
     keep: Sequence[str] = (),
     vocabulary: str | None = None,
     filter_noise: bool = True,
+    deduplicate: bool = True,
+    drop_short: bool = True,
 ) -> list[ElementCandidate]:
     """元素候选集——**页面顺序**，已剔噪去重。
 
@@ -125,9 +127,11 @@ def element_candidates(
         if not name:
             continue
         key = (role, name)
-        if key in seen:
-            continue
-        if len(name) <= 1 and not element_matches_keep(name, keep):
+        if deduplicate:
+            if key in seen:
+                continue
+            seen.add(key)
+        if drop_short and len(name) <= 1 and not element_matches_keep(name, keep):
             # 「一个字符的可访问名」多半是图标 / 占位，**不是名字**——
             # 这不是语义判断，剔掉它与「谁重要」无关。
             # ⚠️ **keep 命中的不剔**：它就是下一步要点的东西。
@@ -145,6 +149,7 @@ def link_candidates(
     *,
     keep: Sequence[str] = (),
     filter_noise: bool = True,
+    deduplicate: bool = True,
 ) -> list[LinkCandidate]:
     """链接候选集——**页面顺序**，已剔噪去重。
 
@@ -165,12 +170,13 @@ def link_candidates(
         if not href or href.startswith("javascript:") or href == "#":
             continue
         key = (text, href)
-        if key in seen:
-            continue
+        if deduplicate:
+            if key in seen:
+                continue
+            seen.add(key)
         if filter_noise and not link_matches_keep(href, keep):
             if text in NAV_LINE_WORDS or NOISE_LINE_RE.search(text):
                 continue
-        seen.add(key)
         out.append(LinkCandidate(text, href, index, link))
     return out
 

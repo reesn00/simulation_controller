@@ -257,35 +257,29 @@ class TestClosingDispositionDrift:
         assert not missing, f"执行器有分支而收尾处置词表没有: {missing}"
 
 
-# ── A5：裁剪必须留痕 ────────────────────────────────────────────────
+# ── A5：训练观察全文保真 ──────────────────────────────────────────────
 
 class TestTruncationIsVisible:
-    def test_本层裁剪写进limits(self):
+    def test_本层不裁剪也不写裁剪limits(self):
         out = observation_view.render({
             "url": "u", "body_text": "字" * 5000,
             "interactive_elements": [], "links": [],
         })
-        assert out["limits"]["body_chars"] == observation_view.VIEW_BODY_CHARS
-        assert out["limits"]["cropped"] is True
-        assert out["truncated"]["view"] is True
-        assert len(out["body_text"]) == observation_view.VIEW_BODY_CHARS
+        assert out["limits"]["body_chars"] is None
+        assert out["limits"]["cropped"] is False
+        assert out["truncated"] == {"source": False, "view": False}
+        assert out["body_text"] == "字" * 5000
 
-    def test_保真溢出时body_chars记实际长度(self):
-        """⚠️ H-41：keep 行（下一步动作目标）**无条件全量入选**，它本身超上限时
-        正文会比上限长 ⇒ 记上限就是**账实不符**（实测：正文 900 字、账上 320）。
-
-        ⇒ ``limits.body_chars`` 记**实际长度**。「动没动过」由 ``cropped`` 与
-        ``truncated.view`` 表达——**长度**归 ``limits``，**信号**归 ``truncated``。
-        """
-        target = "动作目标" * 100          # 400 字 > VIEW_BODY_CHARS
+    def test_动作目标全文原样保留(self):
+        target = "动作目标" * 100
+        body = target + "\n无关的一行"
         out = observation_view.render({
-            "url": "u", "body_text": target + "\n无关的一行",
+            "url": "u", "body_text": body,
             "interactive_elements": [], "links": [],
         }, keep=(target,))
-        assert len(out["body_text"]) > observation_view.VIEW_BODY_CHARS
-        assert out["limits"]["body_chars"] == len(out["body_text"])
-        assert out["limits"]["cropped"] is True
-        assert out["truncated"]["view"] is True
+        assert out["body_text"] == body
+        assert out["limits"]["cropped"] is False
+        assert out["truncated"]["view"] is False
 
     def test_没裁剪时不谎报(self):
         out = observation_view.render({"url": "u", "body_text": "短"})
@@ -297,31 +291,21 @@ class TestTruncationIsVisible:
         assert out["truncated"] == {"source": False, "view": False}
 
     def test_上游截断透传且与本层分列(self):
-        """P1 的 ``truncated``（dom 层预算用尽）与本层裁剪是两件事，
-        模型看到的却是同一个不完整的页面。只写自己那半就等于造出
-        「页面本来是全的」这种错觉。"""
         out = observation_view.render({"url": "u", "body_text": "字" * 5000,
                                        "truncated": True})
-        assert out["truncated"] == {"source": True, "view": True}
+        assert out["truncated"] == {"source": True, "view": False}
 
     def test_降级项原样透传(self):
-        """没有 ``degraded``，「没采到」与「确实为空」在观察里完全一样，
-        模型会学着在证据缺失时编结论。"""
         out = observation_view.render({"url": "u", "body_text": "b",
                                        "degraded": ["links_empty"]})
         assert out["degraded"] == ["links_empty"]
 
     def test_老存档的预览正文被点名(self):
-        """400 字符的 ``body_preview`` 冒充全文，rationale 的实体核查会
-        把落在预览外的实体判成幻觉——那不是幻觉，是**没存**。"""
         out = observation_view.render({"url": "u", "body_preview": "只有前四百字"})
         assert out["body_source"] == "body_preview_only"
         assert out["body_chars"] == 6
 
     def test_缺观察时不编内容(self):
-        """本层永不补内容。渲染器一旦「顺手补默认标题」，它就成了
-        另一个感知层，而感知层输出必须可溯源到 Observation（I1）。
-        空的就是空的——空本身是信号。"""
         assert observation_view.render(None)["body_text"] == ""
         assert "observation_missing" in observation_view.render(None)["degraded"]
 
@@ -360,9 +344,20 @@ class Test精炼分支:
         return base
 
     def _refined(self, kept: list[str]) -> dict:
-        """按**正文内容哈希**索引的精炼旁挂（P2 与 T 两份渲染共用一套键）。"""
+        """按候选集哈希索引的语义精炼旁挂。"""
         from trajectory_pipeline.common import refine_sidecar
-        return {refine_sidecar.body_key(self.BODY): list(kept)}
+        key = refine_sidecar.selection_key(self.BODY)
+        return {key: {
+            "selection_key": key, "kept": list(kept), "elements": [], "links": [],
+            "source": "llm", "protocol": refine_sidecar.ENTRY_PROTOCOL,
+        }}
+
+    def _semantic(self, **kw):
+        return observation_view.render(
+            self._obs(**kw.pop("obs_kw", {})),
+            mode=observation_view.VIEW_MODE_SEMANTIC,
+            **kw,
+        )
 
     def test_三个留痕字段都在(self):
         """**没说破的精简就是在训练侧教出来的幻觉**——
@@ -373,16 +368,16 @@ class Test精炼分支:
         assert out["body_refined_dropped"] == 0
 
     def test_精炼后如实报(self):
-        out = observation_view.render(
-            self._obs(), refined=self._refined(["主演：姜文 周润发"]),
+        out = self._semantic(
+            refined=self._refined(["主演：姜文 周润发"]),
         )
         assert out["body_refined"] is True
         assert out["body_refined_lines"] == 1
         assert out["body_refined_dropped"] == 3
 
     def test_limits还是七个键(self):
-        out = observation_view.render(
-            self._obs(), refined=self._refined(["主演：姜文 周润发"]),
+        out = self._semantic(
+            refined=self._refined(["主演：姜文 周润发"]),
         )
         assert set(out["limits"]) == {
             "body_chars", "elements", "links",
@@ -391,33 +386,33 @@ class Test精炼分支:
         }
 
     def test_truncated还是两个键(self):
-        out = observation_view.render(
-            self._obs(), refined=self._refined(["主演：姜文 周润发"]),
+        out = self._semantic(
+            refined=self._refined(["主演：姜文 周润发"]),
         )
         assert set(out["truncated"]) == {"source", "view"}
 
     def test_对不上就回退且逐字一致(self):
         """旁挂与正文不同源（改了 P1？换了正文？）⇒ **整条**作废，
-        走规则裁剪——不「差不多地」用一半。"""
+        完整保留原文——不「差不多地」用一半。"""
         plain = observation_view.render(self._obs())
-        out = observation_view.render(
-            self._obs(), refined=self._refined(["原文里没有的这一行"]),
+        out = self._semantic(
+            refined=self._refined(["原文里没有的这一行"]),
         )
         assert out["body_text"] == plain["body_text"]
         assert out["body_refined"] is False
 
     def test_动作目标照旧无条件保留(self):
         """换了裁法不等于放松保真口径：目标行必须留下。"""
-        out = observation_view.render(
-            self._obs(), keep=("主演：姜文 周润发",),
+        out = self._semantic(
+            keep=("主演：姜文 周润发",),
             refined=self._refined(["无关第一行内容"]),
         )
         assert "主演：姜文 周润发" in out["body_text"]
 
     def test_每一行都逐字来自原文(self):
         """**只可能漏，不可能造**——模型加不了一个原文没有的词。"""
-        out = observation_view.render(
-            self._obs(), refined=self._refined(["无关第二行内容"]),
+        out = self._semantic(
+            refined=self._refined(["无关第二行内容"]),
         )
         for line in out["body_text"].splitlines():
             assert line in self.BODY.splitlines()
@@ -534,19 +529,19 @@ class Test语义渲染分支:
         _hb, has_el, has_lk = view_candidates.read_blocks(obs.get("read"))
         el = [
             (c.role, c.name) for c in view_candidates.element_candidates(
-                raw_el, filter_noise=False,
+                raw_el, filter_noise=False, deduplicate=False, drop_short=False,
             )
         ] if has_el else []
         lk = [
             (c.text, c.href) for c in view_candidates.link_candidates(
-                raw_lk, filter_noise=False,
+                raw_lk, filter_noise=False, deduplicate=False,
             )
         ] if has_lk else []
         return refine_sidecar.selection_key(body, elements=el, links=lk)
 
     def _index(self, *, kept=None, elements=None, links=None,
                source="llm", protocol=None, obs=None) -> dict:
-        """三段齐全的精炼索引（``refine.v4`` 旁挂的形状）。"""
+        """三段齐全的精炼索引（``refine.v5`` 旁挂的形状）。"""
         from trajectory_pipeline.common import refine_sidecar
         observation = obs if obs is not None else self._obs()
         key = self._sel_key(observation)
@@ -627,7 +622,7 @@ class Test语义渲染分支:
             obs, refined=index,
             mode=observation_view.VIEW_MODE_SEMANTIC,
         )
-        assert len(out["body_text"]) > observation_view.VIEW_BODY_CHARS
+        assert len(out["body_text"]) > 320
         assert out["body_text"] == long_body
 
     # ── A3 可回退 ────────────────────────────────────────────────
@@ -672,11 +667,11 @@ class Test语义渲染分支:
         out = self._render(self._index(kept=["主演：姜文 周润发"]))
         assert out["truncated"]["view"] is False
 
-    def test_回退时truncated_view强制为真(self):
-        """诚实记账：这条其实是**规则裁剪**出来的。"""
+    def test_回退时truncated_view仍为假(self):
         out = self._render(None)
-        assert out["truncated"]["view"] is True
+        assert out["truncated"]["view"] is False
         assert out["semantic_fallback"] is True
+        assert out["view_mode"] == observation_view.VIEW_MODE_FULL
 
     def test_模式留痕(self):
         out = self._render(self._index(kept=["主演：姜文 周润发"]))
@@ -693,25 +688,21 @@ class Test语义渲染分支:
         )
         assert "主演：姜文 周润发" in out["body_text"]
 
-    # ── 零回归：capped 路径一字不改 ────────────────────────────
+    # ── 默认 full 路径全文保真 ────────────────────────────────────
 
-    def test_capped路径不受影响(self):
-        """``capped`` 是语义模式的**回退路径**——改一行就等于改了两条
-        路径的共同地基。"""
+    def test_full路径不受字数限制(self):
         plain = observation_view.render(self._obs())
-        assert plain["view_mode"] == observation_view.VIEW_MODE_CAPPED
+        assert plain["view_mode"] == observation_view.VIEW_MODE_FULL
         assert plain["semantic_fallback"] is False
-        # ⚠️ ``truncated.view`` 的口径是「**本层真的裁掉了东西**」，
-        # 不是「本层有上限」——短正文压根没触发 320 字的顶 ⇒ False。
-        # （改造前就是这个口径，见 ``observation_view.render``。）
+        assert plain["body_text"] == self.BODY
         assert plain["truncated"]["view"] is False
 
-    def test_capped路径正文超顶时view为真(self):
-        """零回归的另一面：**真的裁了**时 ``truncated.view`` 仍为真。"""
+    def test_full路径超长正文也不裁剪(self):
         long_body = "\n".join(f"第 {i} 行内容内容内容" for i in range(100))
         out = observation_view.render(self._obs(body_text=long_body))
-        assert out["truncated"]["view"] is True
-        assert out["limits"]["cropped"] is True
+        assert out["body_text"] == long_body
+        assert out["truncated"]["view"] is False
+        assert out["limits"]["cropped"] is False
 
 
 # ── 夹具 ────────────────────────────────────────────────────────────

@@ -200,10 +200,9 @@ PAY_WALL_TYPES: frozenset[str] = frozenset({"preview", "trial"})
 #: ⇒ owner「让 LLM 做核心内容保留与精简」这条路的**前提是模型看得见**，
 #: 它连输入都不全，谈不上「选」。
 #:
-#: ⚠️ **与训练数据的裁剪区分开**：:class:`trajectory_pipeline.assembler.
-#: observation_view` 的 ``VIEW_BODY_CHARS``（320）是**训练语料**的裁剪，
-#: 那里由「LLM 选行」接管（方案 26 §6）；这里是**判定输入**的裁剪，
-#: 作用是延迟与稳定性——但既然预算已经够用，就**不该在这里裁**。
+#: ⚠️ **与训练观察区分开**：:class:`trajectory_pipeline.assembler.
+#: observation_view` 默认完整保留 P1 原文，semantic 模式只由 LLM 选择
+#: 要删除的噪声与冗余；这里是**判定输入**，预算不足时允许采集侧截断。
 #:
 #: ⚠️ **数字不在这里定**（H-41）：采集层 / 落盘层 / 本层**三层同值**
 #: ⇒ 唯一真源在 :mod:`trajectory_pipeline.common.field_limits`

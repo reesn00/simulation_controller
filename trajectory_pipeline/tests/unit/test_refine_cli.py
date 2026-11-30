@@ -34,18 +34,14 @@ def _ns(root, **kw) -> argparse.Namespace:
         "refined_dir": None,
         "dry_run": False,
         "max_calls": 0,
+        "semantic": True,
     }
     base.update(kw)
     return argparse.Namespace(**base)
 
 
 def _body(seed: str, lines: int = 60) -> str:
-    """一份**长**正文（⇒ 会被裁 ⇒ 值得发请求）。
-
-    ⚠️ 行数不能随便给：训练态正文上限是 **320 字**，40 行 × 7 字 = 280
-    ⇒ **规则层够用** ⇒ 不发请求（那条路走的是 ``not_needed``）。
-    60 行 × 8 字 = 480 > 320 ⇒ 才会真的发请求。
-    """
+    """一份多行正文；语义模式只要有候选就值得发请求。"""
     return "\n".join(f"{seed}第{i}行内容" for i in range(1, lines))
 
 
@@ -85,13 +81,12 @@ class Test计划口径:
         out = capsys.readouterr().out
         assert "约 2 次 LLM 请求" in out, out
 
-    def test_预算内的正文不算请求(self, tmp_path, capsys):
-        """规则层够用 ⇒ 不发请求（**不选就没有**）。"""
+    def test_有候选的短正文也纳入计划(self, tmp_path, capsys):
         short = "\n".join(f"第{i}行" for i in range(1, 5))
         p1 = _write(tmp_path, "T001__abc12345.json", _archive([short]))
         assert cli.cmd_refine(_ns(tmp_path, p1=[str(p1)], dry_run=True)) == 0
         out = capsys.readouterr().out
-        assert "约 0 次 LLM 请求" in out, out
+        assert "约 1 次 LLM 请求" in out, out
 
     def test_dry_run不写盘(self, tmp_path, capsys):
         p1 = _write(tmp_path, "T001__abc12345.json",
@@ -159,7 +154,7 @@ class Test全败退非零:
     没发请求），而 ``refine`` **退 0** ⇒ 脚本/流水线会以为「精炼过了」。
 
     ⚠️ 而事实上这批**一条都没精炼**：旁挂里的 ``kept`` 全空 ⇒ 渲染层
-    **全走规则裁剪** ⇒ 产物与没精炼时**逐字一致** ⇒ **报表上完全看不出
+    **完整保留原文** ⇒ 产物与没精炼时**逐字一致** ⇒ **报表上完全看不出
     异常**。这正是设计 §5「没配后端 ⇒ 退 2」要防的那类误读——只是这次
     后端**配着、只是 key 失效了**。
     """
@@ -182,8 +177,8 @@ class Test全败退非零:
         assert "一条都没精炼" in out, out
         assert "失败原因分布" in out, out
 
-    def test_规则层够用不算失败退0(self, tmp_path, capsys, monkeypatch):
-        """**没发过请求**就不算「全败」——规则层够用时压根不需要后端。
+    def test_无候选不算失败退0(self, tmp_path, capsys, monkeypatch):
+        """**没发过请求**就不算「全败」——没有候选时压根不需要后端。
 
         ⚠️ 这条挡的是一个误伤：``not_needed`` 那条也走 ``refine_body``，
         若把它算进「请求失败」，那「一条都没成」就会在**压根没用后端**
@@ -195,10 +190,9 @@ class Test全败退非零:
         monkeypatch.setenv("TRAJECTORY_LLM_TIMEOUT_S", "1")
         monkeypatch.setenv("TRAJECTORY_LLM_MAX_TOKENS", "256")
 
-        short = "\n".join(f"第{i}行" for i in range(1, 5))   # 规则层够用
-        p1 = _write(tmp_path, "T001__abc12345.json", _archive([short]))
+        empty = _write(tmp_path, "T001__abc12345.json", _archive([""]))
         rc = cli.cmd_refine(
-            _ns(tmp_path, p1=[str(p1)], refined_dir=str(tmp_path / "refined")),
+            _ns(tmp_path, p1=[str(empty)], refined_dir=str(tmp_path / "refined")),
         )
         assert rc == 0, "没发过请求就没有「全败」⇒ 不该退 1"
 

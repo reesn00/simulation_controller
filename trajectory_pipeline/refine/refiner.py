@@ -6,7 +6,7 @@
    P1 原文行重建（:mod:`trajectory_pipeline.assembler.observation_view`
    的 ``refined`` 分支）。模型加不了一个原文没有的词。
 2. **失败即回退，不猜。** 解析不出编号 / 行号越界 / 动作目标没保住 /
-   任务词命中行全丢 ⇒ 整条精炼作废，渲染层走原路径（规则裁剪）。
+   任务词命中行全丢 ⇒ 整条精炼作废，渲染层走原路径（完整保留原文）。
    **绝不「差不多地」用一半结果**——半份精炼比不精炼更难查。
 3. **不选就没有。** 候选行本来就在预算内 ⇒ 不发请求，记 ``not_needed``。
    成本只花在真会被裁的地方。
@@ -108,7 +108,7 @@ RECOMMENDED_MAX_TOKENS = 16384
 #: **换大预算再发一次**，不是原样重发。
 #:
 #: 只重试**一次**：预算一直不够说明这个模型在这个输入上就是话多，
-#: 再试就是烧钱。第二次还失败 ⇒ 整条作废 ⇒ 渲染层走规则裁剪（零回归）。
+#: 再试就是烧钱。第二次还失败 ⇒ 整条作废 ⇒ 渲染层完整保留原文（零回归）。
 #:
 #: ⚠️ H-41：**重试预算要封顶**（:data:`MAX_OUTPUT_TOKENS`），且**只在
 #: 预算真的更大时才重试**——已经在顶 ⇒ 重发同一个预算结果一样 ⇒
@@ -119,7 +119,7 @@ BUDGET_RETRY_FACTOR = 2
 #:
 #: ⚠️ **必须带 ``budget:`` 前缀**：它是 :func:`_is_budget_exhausted` 的
 #: 唯一判据 ⇒ 归一之后才能走上「换大预算重试一次」那条路。
-#: 没有前缀的话，截断会落到「模型没回话」上——**静默退回规则裁剪**，
+#: 没有前缀的话，截断会落到「模型没回话」上——**静默退回完整保留原文**，
 #: 而账上看起来像「模型不想要这些行」。
 _TRUNCATED_ERR = (
     "budget:max_tokens 用尽（finish_reason=length，选行结果被截断）；"
@@ -161,7 +161,7 @@ class RefineOutcome:
 
     @property
     def ok(self) -> bool:
-        return self.source == "llm" and bool(self.lines)
+        return self.source == "llm" and bool(self.lines or self.elements or self.links)
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -229,9 +229,8 @@ def estimate_max_lines(
 ) -> int:
     """给模型的行数上限（提示用，**不是硬约束**）。
 
-    按候选行的平均长度估算「多少行能填满预算」。估得不准不要紧：
-    渲染层还有一道硬顶（``observation_view`` 的 ``VIEW_BODY_CHARS``），
-    多选的行会被那道顶按相关度裁掉，动作目标永远排在最前。
+   失败时整条作废，渲染层完整保留 P1 原文。
+   模型没看到的候选不能记为模型删除。
 
     ⚠️ **语义模式放开这个上限**（H-41 阶段 2 · 方案 26 §6.3 #5）：
     语义模式下**没有字符硬顶**，所以「按预算估行数」这件事**没有对象**
@@ -648,11 +647,9 @@ def refine_body(
             「输出预算用尽」那一种失败会**换大预算再发一次**
             （见 :data:`BUDGET_RETRY_FACTOR`）。
         body: **取证态全文**（P1 的 ``body_text``，不截断）。
-        limit: 训练态正文的字数上限（普通步 320 / 读步 2000）。
-            **只影响「要不要精炼」与提示的行数**，最终裁剪仍由渲染层做。
-            **必填**：本模块不 import 装配层，数字的权威在那里
-            （:mod:`trajectory_pipeline.assembler.observation_view`），
-            在这里写死 320 就是第二份真源。
+        limit: 训练视图的字数上限。新渲染路径传 ``None``，没有硬顶；
+            该值只影响 legacy 模式是否发起请求，不会裁剪训练观察。
+            **必填**：由调用方决定，避免精炼层另造一份上限真源。
             ⚠️ **语义模式下是 ``None``**——语义模式**没有字数上限**
             （那正是被禁掉的那种截断），给个数字反而会让人以为还有顶。
         elements: **元素候选**（``(role, name)``）——摆给模型挑的清单，
@@ -678,7 +675,7 @@ def refine_body(
         # 压根没有可精炼的东西」是**正常状态**（读步只采了一块，正文是空的；
         # 元素 / 链接也一个都没有）⇒ 记 ``not_needed``。
         # 记成 ``failed`` 会让报表把「没东西可选」说成「精炼失败」——
-        # 而这两件事的处置完全不同（一个是本来就该走规则裁剪，一个是
+        # 而这两件事的处置完全不同（一个是本来就该完整保留原文，一个是
         # 后端出了问题）。
         if semantic:
             return RefineOutcome(
@@ -694,9 +691,20 @@ def refine_body(
         )
 
     shown = _select_shown(candidates, focus=focus, keep=keep)
-    noise_flags = [noise_by_line.get(line, False) for line in shown]
     elem_shown = _fit_items(elements, keep=keep, char_budget=_ITEM_CHAR_BUDGET)
     link_shown = _fit_items(links, keep=keep, char_budget=_ITEM_CHAR_BUDGET)
+    if (
+        len(shown) != len(candidates)
+        or len(elem_shown) != len(elements)
+        or len(link_shown) != len(links)
+    ):
+        return RefineOutcome(
+            source="failed",
+            candidates=len(candidates),
+            candidates_shown=len(shown),
+            error="输入预算不足以覆盖全部候选，禁止用部分选择结果优化",
+        )
+    noise_flags = [noise_by_line.get(line, False) for line in shown]
     max_lines = estimate_max_lines(shown, limit, semantic=semantic)
     payload = build_user_payload(
         shown, focus=focus, keep=keep, url=url, title=title, max_lines=max_lines,
@@ -720,11 +728,11 @@ def refine_body(
         # 判：`budget:` 不进重试循环）。所以这里换大预算**重试一次**。
         #
         # ⚠️ 只一次：预算一直不够说明这个模型在这个输入上就是话多，
-        # 再试就是烧钱。第二次还失败 ⇒ 整条作废 ⇒ 走规则裁剪（零回归）。
+        # 再试就是烧钱。第二次还失败 ⇒ 整条作废 ⇒ 完整保留原文（零回归）。
         retry_tokens = _retry_max_tokens(client)
         if retry_tokens <= _current_max_tokens(client):
             # ⚠️ **已经在顶**（H-41）：换不出更大的预算 ⇒ 重发同一个预算
-            # 结果必然一样 ⇒ **不烧钱**，整条直接作废（走规则裁剪）。
+            # 结果必然一样 ⇒ **不烧钱**，整条直接作废（完整保留原文）。
             pass
         else:
             try:
@@ -751,7 +759,7 @@ def refine_body(
         # ⚠️ **超时也要重试**（H-41 阶段 2 · 方案 26 §6.3 #8）。
         #
         # 此前只有 ``budget:`` 触发重试 ⇒ ``transport:``（超时）直接
-        # **静默退回规则裁剪**——报表上只多一行「失败」，看不出
+        # **静默退回完整保留原文**——报表上只多一行「失败」，看不出
         # 「预算变了 / 输入变大了」这个真正的原因（这正是阶段 1 把
         # ``DEFAULT_TIMEOUT_S`` 从 90 抬到 600 的动机）。
         #
@@ -763,7 +771,7 @@ def refine_body(
         # 这一层的重试是**加倍**⇒ 最坏耗时翻倍。批次的总上限由
         # ``cli refine --max-calls`` 兜着。
         #
-        # ⚠️ 只一次：重试还不成 ⇒ 整条作废 ⇒ 走规则裁剪（零回归）。
+        # ⚠️ 只一次：重试还不成 ⇒ 整条作废 ⇒ 完整保留原文（零回归）。
         try:
             raw = client.chat(REFINE_SYSTEM, payload)
         except TypeError:
