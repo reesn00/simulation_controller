@@ -204,28 +204,8 @@ class RunConfig:
     #: 一批 18 个候选里 17 个落到 ``tv.cctv.com``（同一模板的不同剧集页），
     #: 每个都跑完整的 agent 循环 + PLAYER_OK + reflection，约 60–100s/站。
     max_per_host: int = 0
-    #: **单站超时**（B-4 异常处置唯一的时限判据）。
-    #:
-    #: ⚠️ **90 → 180（2026-10-22，切 camoufox 后）**：90 是 obscura 时代定的
-    #: （obscura 单步快）。camoufox 单步慢一个量级——真人鼠标轨迹回放带
-    #: 停顿与 overshoot，加上 ``_settle`` 有界等 ``domcontentloaded``（2s），
-    #: 实测单次点击上界 **13.3s**（headful 最坏；headless 下 34–71ms 不慢）。
-    #: ``AgentBudget.max_steps=8`` ⇒ 8 步 × 15.3s ≈ **122s**，90 顶不住。
-    #:
-    #: **2026-10-22 再加一段**：``_settle`` 现在**先等新文档 commit**
-    #: （有界 2.5s，见 ``camoufox_driver`` 的「动作之后的读稳」）——不等的
-    #: 代价是**读到一半**（第一批生产批实测：同一页两次运行 ``iframe_count``
-    #: 读出 3 与 0，那个 0 不是页面事实）。每步最坏再 +2.5s ⇒
-    #: 8 步 × 17.8s ≈ **142s**，180 仍顶得住（余量从 58s 降到 38s）。
-    #:
-    #: 撞顶的后果**不是"慢"而是"错"**：站点遍历超时会被记成一条
-    #: ``unreachable_hard`` ——**理由通顺的假负样本**（H-15/H-17 那一类）。
-    #: 180 ≈ 1.3× 于实测上界，留了余量。
-    #:
-    #: ⚠️ 它曾经**连 ``--help`` 都查不到**（CLI 不设它，只在源码里）——
-    #: 2026-10-22 起 ``--per-site-timeout`` 暴露出来，且**落进 ``run_config``**
-    #: （B-4 的判据是它，不落盘就等于没有判据）。
-    per_site_timeout_s: float = 180.0
+    #: 单站超时；510s 按 22 步 × 17.8s 的实测上界再留约 30% 余量。
+    per_site_timeout_s: float = 510.0
     #: 发现路径（2026-10-16 路径 B/C）。默认 ``direct``：既有批次与
     #: 全部既有调用点**零改动**——「默认值不改变现状」是加配置的第一纪律。
     discovery_path: str = "direct"
@@ -235,16 +215,8 @@ class RunConfig:
     #: B/C：每个中间页最多校验几条引荐外链。外链校验每条都要开 tab
     #: 真实访问，上限是预算控制不是语义筛选。
     max_referral_links: int = 5
-    #: agent 单站点内的动作步数预算（2026-11-27）。**落进 run_config**：
-    #: 「这批给的是 8 还是 12」必须可从存档上读出来——否则「走满步数而没
-    #: 找到入口」与「预算本来就不够」在两批之间分不出来，而这两件事的
-    #: 处置完全相反（前者改方法，后者改预算）。
-    #:
-    #: ``None`` = 未显式指定 ⇒ 用 :class:`AgentBudget` 的默认值（8）。
-    #: 与 ``per_site_timeout_s`` **必须成对改**：步数涨了超时不涨，撞顶会被
-    #: 记成 ``unreachable_hard``（理由通顺的假负样本）。CLI 侧不做联动校验
-    #: ——联动比例取决于站点的单步耗时，硬编码一个比例反而会给出「已经够
-    #: 了」的错觉；这里只负责把两个数都记下来。
+    #: None 表示未显式指定，使用 AgentBudget 默认 22 步；显式值原样落盘。
+    #: 调大步数时必须同步调整 per_site_timeout_s，避免超时提前收口。
     agent_max_steps: int | None = None
     #: 执行器模式（2026-10-17 方案 13 §6.1，A3-1 从私有环境变量转正为
     #: 配置字段）。``scripted`` = 固定序列（:func:`~.steps.visit.visit_site`），
@@ -2151,10 +2123,8 @@ class Orchestrator:
         ``visit_site`` 里，「scripted 基线与黄金对齐」这件事就变成了
         一个需要额外证明的命题（它可能被 agent 路径改到）。
 
-        ⚠️ agent 模式**共用** ``per_site_timeout_s``：一个候选里最多
-        12 次 llm_call，90s 的默认值会被走得满的候选撞到。这是已知
-        的口径（超时即 unresolved，与 scripted 同形），A3 若要把
-        agent 的超时单列，改的是这里一处。
+        ⚠️ agent 模式**共用** ``per_site_timeout_s``：默认最多 33 次
+        llm_call，510s 的默认值给完整预算留出时间；超时记 unresolved。
         """
         result = visit_step.VisitResult(candidate=candidate)
         # P0-1：给感知层账本标注「这次判定属于哪个候选」。感知层自己

@@ -1,19 +1,4 @@
-"""``--max-steps`` → ``AgentBudget`` 的注入通道（2026-11-27 · 编年史 §三）。
-
-**为什么要有这个通道**：``p08_bc_agent_20261125`` 那批 5 个真跑进 agent 的
-中间页全部「走满 8 步、候选 0、零失败步」，三条 ``links`` 全落在第 9 步
-⇒ 短板是 ``AgentBudget.max_steps=8``。但那个数**不可从命令行注入**，
-要验证「12 够不够」必须改生产默认值——而 8 是按任务②的实测形态定的，
-改它等于一次改掉所有批次的形态。
-
-⇒ 补一条**可注入但不改默认**的通道，并把「这批给的是几」落进
-``run_config``。这组门禁盯的是三件事：
-
-1. 缺省 ⇒ **交付默认值**（8 / 12），不猜、不放大；
-2. 显式给 ⇒ ``llm_calls`` **跟着联动**（步数还有、模型已经调不动，
-   与步数用完的症状同形，必须一起放大）；
-3. 非法值 ⇒ **报错**，不产出一批「一步都没走、看起来正常的空批」。
-"""
+"""``--max-steps`` 的默认预算、联动和落盘门禁。"""
 
 from __future__ import annotations
 
@@ -36,10 +21,8 @@ def _args(**kw) -> argparse.Namespace:
 class Test缺省交付默认值:
     def test_不给max_steps就用AgentBudget默认(self):
         b = _budget_from_args(_args(max_steps=None))
-        # 与 AgentBudget 自己比，而不是写死 8——写死会在有人改默认时
-        # 变成第二条真源
         assert b == AgentBudget()
-        assert b.max_steps == 8 and b.max_llm_calls == 12
+        assert b.max_steps == 22 and b.max_llm_calls == 33
 
     def test_属性压根不存在时也走默认(self):
         # 手工路径与计划路径的 args 是同一个 Namespace，但测试与老调用点
@@ -55,8 +38,9 @@ class Test显式给值:
         assert b.max_llm_calls == 18
 
     def test_联动关系与默认值同源(self):
-        # 默认 8 / 12 就是 8 × 1.5；显式给 8 必须得到同一组数
-        assert _budget_from_args(_args(max_steps=8)) == AgentBudget()
+        assert _budget_from_args(
+            _args(max_steps=AgentBudget().max_steps)
+        ) == AgentBudget()
 
     def test_奇数步数向下取整不越界(self):
         b = _budget_from_args(_args(max_steps=3))
@@ -71,9 +55,8 @@ class Test非法值:
 
 
 class Test落进run_config:
-    def test_agent_max_steps缺省是None而不是8(self):
-        # **None 与 8 不是一回事**：None = 「没显式指定，用的是默认」，
-        # 8 = 「这批显式要了 8」。混成一个数就分不出「默认批」与「试过 8 的批」
+    def test_agent_max_steps缺省是None而不是22(self):
+        # None = 未显式指定；22 = 本批次显式要求默认步数，两者必须可区分。
         assert RunConfig().agent_max_steps is None
 
     def test_显式值原样落盘(self):

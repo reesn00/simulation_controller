@@ -402,16 +402,7 @@ def _make_agent_backend(breaker=None, budget=None):
 
 
 def _budget_from_args(args) -> AgentBudget:
-    """``--max-steps`` → :class:`AgentBudget`。**缺省即交付默认值，不猜**。
-
-    ``llm_calls`` **跟着 `max_steps` 联动**（× 1.5，取整）：这两个数分开设
-    会长出「步数还有、模型已经调不动了」——它的症状与「步数用完」同形
-    （都是 `agent.budget` 出口），事后从存档上分不出来是哪一层先撞的。
-
-    ⚠️ **不放大默认值**：不给 ``--max-steps`` 时一律 8 / 12。改默认值等于
-    改所有批次的形态，而 8 是按任务②的实测形态定的（见 ``AgentBudget``
-    docstring）；要跑大预算的批次**显式给**，让 ``run_config`` 记下这个数。
-    """
+    """把 ``--max-steps`` 解析为预算；缺省使用 AgentBudget 默认值。"""
     steps = getattr(args, "max_steps", None)
     if steps is None:
         return AgentBudget()
@@ -424,16 +415,7 @@ def _budget_from_args(args) -> AgentBudget:
 
 
 def _max_steps_from_args(args) -> int | None:
-    """``--max-steps`` 原值（缺省 ``None``）→ ``RunConfig.agent_max_steps``。
-
-    ⚠️ **``None`` 与 8 不是一回事**：``None`` 表示「本批次没指定，用的是
-    :class:`AgentBudget` 的默认值」，而 8 表示「本批次显式要 8」。存档里
-    两者要分得开，否则「默认批次」与「显式 8 步批次」在 `run_config` 上同形。
-
-    ⚠️ 走 ``getattr`` 而不是 ``args.max_steps``：单测里有直接构造
-    ``Namespace`` 调 :func:`cmd_run` 的，缺这个属性时应当**落到默认值**，
-    不该整批崩在 `AttributeError` 上（那是运维事故，不是配置错误）。
-    """
+    """返回 ``--max-steps`` 原值；None 表示使用 AgentBudget 默认预算。"""
     return getattr(args, "max_steps", None)
 
 
@@ -509,12 +491,7 @@ def _positive_float(raw: str) -> float:
 
 
 def _per_site_timeout(args: argparse.Namespace) -> float:
-    """单站超时的取值。**不传 = 走源码默认值**，不猜。
-
-    ⚠️ **不能用 ``or``**：`0` 是假值 ⇒ ``--per-site-timeout 0`` 会被
-    静默读成默认值 180。「没给」与「给了 0」是两件事——后者是配错了，
-    配错了该当场报错，不该悄悄换个值继续跑。
-    """
+    """返回单站超时；未传参数时使用 RunConfig 默认值。"""
     value = getattr(args, "per_site_timeout", None)
     if value is None:
         return RunConfig.per_site_timeout_s
@@ -5105,11 +5082,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--per-site-timeout", type=_positive_float, default=None,
                      help="单站超时（秒）。**它落进 run_config**——"
                           "B-4（异常处置）唯一的时限判据，不落盘等于没有判据。"
-                          "缺省 180（2026-10-22 从 90 提上来：aria 面单步慢"
-                          "一个量级，camoufox 实测单次点击上界 13.3s × 8 步 ≈ 122s；"
-                          "撞顶会被记成 unreachable_hard ——理由通顺的假负样本）"
-                          "。必须是正数：0 或负数没有业务含义，放行会产出一批"
-                          "「立刻超时、看起来正常的空批」")
+                          "缺省 510（按默认 22 步 × 17.8s 并留余量）；"
+                          "撞顶会记成 unresolved。必须是正数：0 或负数没有"
+                          "业务含义，放行会产出一批「立刻超时、看起来正常的空批」")
     # ── 发现链路径（2026-10-16 路径 B/C）──────────────────────────
     run.add_argument("--discovery-path", default="direct",
                      choices=DISCOVERY_PATHS,
@@ -5120,14 +5095,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="B/C 路径访问的中间页数上限。截断保序——只记警告不中断，"
                           "是预算控制不是语义筛选")
     run.add_argument("--max-steps", type=int, default=None,
-                     help="agent 单站点内的动作步数预算。**缺省 = AgentBudget 默认 8**"
-                          "（按任务②的实测形态定：首页 → 搜索/列表 → 详情页 → "
-                          "播放控件，3-5 步够用）。⚠️ **B/C 中间页形态不同**——它要"
-                          "找一串入口链接，实测 5 页全部走满 8 步、3 次 links 都落在"
-                          "第 9 步 ⇒ 8 在「想到报 links」之前就用完。跑 B/C 批次时"
-                          "显式给大值，**且必须与 --per-site-timeout 一起改**："
-                          "步数涨了超时不涨，撞顶会被记成 unreachable_hard（假负样本）"
-                          "。`llm_calls` 按 max_steps × 1.5 联动")
+                     help="agent 单站点内的动作步数预算。**缺省 = AgentBudget 默认 22**。"
+                          "`llm_calls` 按 max_steps × 1.5 联动；显式调大步数时"
+                          "必须同步调整 --per-site-timeout，避免超时提前收口")
     run.add_argument("--max-referral-links", type=int, default=5,
                      help="每个中间页校验的外链数上限")
     run.add_argument("--driver", choices=SUPPORTED_KINDS, default=DEFAULT_KIND,

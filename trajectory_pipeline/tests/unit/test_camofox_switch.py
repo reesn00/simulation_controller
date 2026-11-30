@@ -232,13 +232,9 @@ class Test指纹进存档:
 
 
 class Test单站超时:
-    def test_默认值是180(self):
-        """90 是 **obscura 时代**的数，180 是 aria 面的数。
-
-        撞上限不是「超时」这么轻：它会被记成 ``unreachable_hard``——
-        一条理由通顺的假负样本。
-        """
-        assert RunConfig.per_site_timeout_s == 180.0
+    def test_默认值是510(self):
+        """默认值覆盖 22 步预算；超时记 unresolved，不混入负样本。"""
+        assert RunConfig.per_site_timeout_s == 510.0
 
     def test_命令行参数能覆盖(self, tmp_path, monkeypatch):
         """``--per-site-timeout`` 落进 ``run_config``。
@@ -299,7 +295,7 @@ class Test单站超时:
         """**不传 ≠ 传 0**。没给就是「用默认值」，不是「用 0」。
 
         ⚠️ 这里踩过的坑：取值的写法若是 ``value or DEFAULT``，
-        ``0`` 会被静默读成默认 180——而 0 的业务含义是「立刻超时」，
+        ``0`` 会被静默读成默认超时——而 0 的业务含义是「立刻超时」，
         配错了就该当场报错。
         """
         args = argparse.Namespace(per_site_timeout=None)

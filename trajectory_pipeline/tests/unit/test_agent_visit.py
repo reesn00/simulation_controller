@@ -553,7 +553,7 @@ class Test收口:
 
     async def test_死循环收口记unresolved(self):
         """``never_done`` = 卡在原地只点第一个元素：死循环检测先于
-        步数预算命中（3 步 vs 8 步），收口原因就写「被打转拦下」。"""
+        步数预算命中（3 步 vs 22 步），收口原因就写「被打转拦下」。"""
         ctx = await _run(
             FakeAgentLLM([], never_done=True),
             _driver(after=(_PLAY,)),
@@ -568,7 +568,7 @@ class Test收口:
         收口原因写的是哪一个。"""
         ctx = await _run(
             FakeAgentLLM(
-                [{"tool": "click", "ref": r} for r in ("e1", "e2") * 4]
+                [{"tool": "click", "ref": r} for r in ("e1", "e2") * 11]
             ),
             _driver(after=(_RESULT, _STUCK)),
             _player(True),
@@ -576,7 +576,7 @@ class Test收口:
         assert ctx.branches == ["unresolved"]
         assert "步数预算耗尽" in ctx.notes
         # 预算在**花钱之前**闸住：步数用完就不再烧下一次 llm_call。
-        assert len(ctx.llm.calls) == 8
+        assert len(ctx.llm.calls) == 22
 
     async def test_后端没作答则收口(self):
         ctx = await _run(FakeAgentLLM([], down=True), _driver(), _player(True))
