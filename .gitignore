@@ -115,3 +115,7 @@ archive/v1/etl/qwenformat/cache/
 /tmp/
 /tmp_*/
 /.tmp_*/
+
+# AOCI agent host integration (machine-bound; do not commit)
+.mcp.json
+.mcp.json.backup.*

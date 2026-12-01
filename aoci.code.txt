@@ -1,0 +1,442 @@
+#AOCI-CODE-VOLUME: 1
+
+===/<repository>/===
+.gitattributes[FC6T]: F:强制全仓文本一律 LF 检出，保证 AOCI 基线按原始字节比对时跨平台一致 | R:code:.gitignore | A:* text=auto eol=lf | S:Windows 默认 autocrlf 会把整棵树改写成 CRLF 而让基线整片判成 stale；二进制自动识别、不加规则
+.gitignore[FC7S]: F:产物、缓存与凭据文件的忽略规则，统一配置入口，含 archive/v1 归档后的新路径 | R:code:pyproject.toml | A:config/config.yaml,archive/v1/config/config.yaml | S:搬目录前必须先把 ignore 规则更新到新路径，顺序反了真实凭据会立刻出现在 git status 待提交区
+AGENTS.md[SG9S]: F:项目总纲：可归因 Agent 轨迹采集的一句话定位、v2/v1 两代架构分工、开发纪律、分支与样本纪律、安全红线与命令入口 | R:code:CLAUDE.md,code:trajectory_pipeline/docs/01-架构总览.md,code:README.md | A:控制流边界表,样本与分支纪律,安全与数据红线 | S:分支决定权、成功判定权、会话管理权、批次调度权不得交给 LLM；unresolved/trailer_suspect/player_unverified 不是负样本；能力不可用时 answer=None，只有 False 才中断采集；参数以 executor/cli.py 的 argparse 为准
+CLAUDE.md[SG8T]: F:Claude Code 的项目指令入口，只有一行指针——项目规范见 AGENTS.md，动手前先读 | R:code:AGENTS.md | A:项目规范指针 | S:真正内容全在 AGENTS.md；本文件刻意保持极简，避免两份规范各写一套然后漂移
+README.md[SG7T]: F:仓库首页，给出 v2 管线的一句话定位、核心主张与三份现行文档入口 | R:code:AGENTS.md,code:trajectory_pipeline/docs/01-架构总览.md | A:# trajectory_pipeline · Agent 轨迹合成管线 | S:历史文档全部在 archive/docs/ 且明确禁止 AI 智能体引用其内容
+pyproject.toml[FV7T]: F:发行名 useramulation 的项目声明：Python>=3.10、依赖、构建与门禁接线 | R:code:uv.lock,code:AGENTS.md | A:[project],[tool.uv] | S:仓库根 pyproject 只可作为构建、门禁和产物忽略接线；v2 包刻意不进 uv workspace，否则重现存量顶层导入被加载成两套类对象的事故
+uv.lock[FV3L]: F:uv 解析出的完整依赖锁定，跨平台 resolution-markers 与全部传递依赖 | R:code:pyproject.toml | A:version=1,revision=3 | S:由 uv 生成、不手改；锁定的是解析结果，判断依赖面要看 pyproject.toml
+
+===/<repository>/trajectory_pipeline/assembler/===
+__init__.py[DB8T]: F:模块 5 组装与切分的包入口，声明 P2 样本六件套：系统提示词/工具参数/任务提示词/动作+参数/观察/思考+结论 | R:code:trajectory_pipeline/assembler/schema.py | A:样本六件套 | S:六件套是训练样本的唯一形状定义，各子模块各自渲染同一形状，不得在别处重定义
+builder.py[DB8L]: F:P2 落盘：把一份 P1 存档切成 samples/ 与 failclosed_samples/ 两条训练线并产出落盘报表 | R:code:trajectory_pipeline/assembler/schema.py,code:trajectory_pipeline/assembler/failclosed.py,code:trajectory_pipeline/assembler/pool.py | A:build_from_archive,samples_dir,failclosed_dir,BuildReport,RenderCounts | S:缺件负样本必须落 failclosed_samples/，不得混进 samples/；渲染模式的计数必须出现在报表里，否则语义回退到完整原文会被掩盖
+closing.py[DB8M]: F:训练侧收尾答复的单一真源，P3 与 T 都从这里取面向用户的句子与可交付网址 | R:code:trajectory_pipeline/assembler/views.py,code:trajectory_pipeline/assembler/task_view.py | A:closing_text,closing_for_unit,closing_for_run,count_urls,has_url | S:只做确定性生成、不编新事实；per-Run 之后 per-unit 只知道自己这一站、整条 run 才带全量事实，两套收尾不可互套
+contracts.py[DB8T]: F:按 task_id 回任务库只读查询 output_contract，供 P2 判终局答复有没有兑现契约 | R:code:trajectory_pipeline/taskgen/data/tasks.yaml | A:output_contract,min_urls_of,task_entry | S:output_contract 只存在于 taskgen/data/tasks.yaml，P1 存档里没有；读不到任务时返回 None，既不抛错也不猜默认
+excluded.py[DB8M]: F:被排除平台的访问级过滤器：判 unit 访问了哪个被排除平台并给出要剔除的 outcome 下标 | R:code:trajectory_pipeline/assembler/schema.py | A:platform_of_url,unit_excluded_platform,excluded_unit_map,excluded_outcome_indices | S:v1 的 excluded_platforms 是答案级约束，这里管访问级；两者不可互换，判据不适用时返回空元组
+failclosed.py[DB8L]: F:缺件负样本线：把训练态观察故意弄成不完整并如实标记，产出 fail-closed 第三类训练信号 | R:code:trajectory_pipeline/assembler/builder.py,code:trajectory_pipeline/assembler/schema.py | A:build_line_payload,degrade_observation,pick_cut_index,line_sample_id | S:分支固定为 unresolved 且带 failclosed_line 标记，不得进负样本池；观察 limits 的 7 键形状不许变，只重算 cropped
+observation_view.py[DB8L]: F:训练态观察渲染：只有 full 与 semantic 两种合法形态，语义重建失败回退完整原文 | R:code:trajectory_pipeline/assembler/schema.py,code:trajectory_pipeline/common/body_lines.py | A:render,render_all,ViewLimits | S:semantic 按 LLM 选择逐字重建，任何不匹配返回 None 回退 full；训练视图不再记录本层硬裁剪
+pool.py[DB8L]: F:按工具面分池：交付集只含 camofox-1，其余面成组移入 legacy/<surface>/ 只读存量 | R:code:trajectory_pipeline/assembler/builder.py,code:trajectory_pipeline/assembler/views.py,code:trajectory_pipeline/storage/task_views.py | A:is_delivery,should_render,pool_root,migrate_samples,migrate_views,migrate_task_views | S:P3 三份视图必须成组迁移，漏一份会留下半套；旧面只读、不参与重渲染
+schema.py[DB8L]: F:P2 单条样本六件套的值对象与 P1 读取器：Sample/ActionView/Rationale/SiteView 与 split_archive 数据契约 | R:code:trajectory_pipeline/assembler/observation_view.py,code:trajectory_pipeline/sample_gate.py,code:trajectory_pipeline/rationale/writer.py | A:Sample,ToolSpec,align_rationales,gate_of,split_archive,split_archive_report | S:闸门状态与理由分列、不得合成一个字符串；rationale 按动作对齐，pre_action 与 post_hoc 两代口径不可混用
+screen.py[DB8S]: F:训练步筛选：剔出死循环步、标记重复动作，只作用于训练视图 | R:code:trajectory_pipeline/assembler/views.py,code:trajectory_pipeline/assembler/task_view.py | A:screen,action_key,Screening | S:被剔的步在 P1/P2 存档里必须原样保留——证据与语料是两件事
+task_view.py[DB8L]: F:T 视图：把 P1 渲染成 per-Run 三视图合一的 dict，含 unit 拆分、访问级剔除、训练筛选与收尾 | R:code:trajectory_pipeline/assembler/views.py,code:trajectory_pipeline/assembler/closing.py,code:trajectory_pipeline/projection.py | A:build_task_view,build_all_task_views,to_task_meta,task_tools | S:与 views.py 不互相 import，交接面是格式不是对象；T 带整条 run 的事实而 P3 只看到本单元，口径不可对调
+views.py[DB8L]: F:P3 训练视图：把 P2 单条样本渲染成 messages/openai/meta 三份形态 | R:code:trajectory_pipeline/assembler/schema.py,code:trajectory_pipeline/storage/write_p3.py,code:trajectory_pipeline/assembler/closing.py | A:to_messages,to_openai_messages,to_meta,build_views,build_views_from_dir | S:存储布局权威在 storage，views_dir 只转发；工具面由样本的 driver 折算，不手填不猜
+
+===/<repository>/trajectory_pipeline/===
+__init__.py[CB9T]: F:v2 管线的包入口与模块地图（taskgen/executor/perception/rationale/assembler/evaluation 六模块 + common/llm/storage 地基） | R:code:AGENTS.md,code:trajectory_pipeline/docs/01-架构总览.md | A:三条不可破的纪律,模块地图 | S:三条纪律违反其一即视为架构回退：包内一律绝对导入、禁止 import 存量模块（simulate_serve/gdr/etl/orchestration/label_studio/tool_runtime）、依赖方向单向不回头
+judgement_causes.py[CB8S]: F:缺判归因词表：把一次缺判归到 data/llm/no_client/no_decision/instrumentation 五类，跨层地基 | R:code:trajectory_pipeline/evaluation | A:CAUSE_DATA,CAUSE_LLM,CAUSE_NO_CLIENT,CAUSE_NO_DECISION,CAUSE_INSTRUMENTATION,llm_unanswered | S:词表是判据的一部分，归因错会把数据缺口报成模型能力差；本模块只放常量与纯函数，不属 evaluation 任何子包
+projection.py[CB8M]: F:训练侧两段投影的一致性口径：messages 与 openai 两份投影必须逐条对齐、工具面一致 | R:code:trajectory_pipeline/assembler/views.py,code:trajectory_pipeline/assembler/task_view.py | A:projection_problems,tool_declaration_problems,ACTION_PREFIX | S:两段投影由不互相 import 的两条路各自渲染，本模块是唯一比对口径；工具声明必须与 messages 里的真实调用同一工具面
+sample_gate.py[CB9T]: F:「这份存档切不出样本」的唯一判据，P2 切条与 T 渲染共用 | R:code:trajectory_pipeline/assembler/schema.py,code:trajectory_pipeline/assembler/task_view.py | A:sample_blocked_reason,search_not_decided_reason | S:判据两边各判一次就会分叉：T 曾漏掉搜索阶段没进决策而多渲染 53 份空壳；判据只读存档自身字段，本模块不 import 任何功能模块、不碰盘
+
+===/<repository>/trajectory_pipeline/common/===
+__init__.py[CG9T]: F:跨模块地基的包入口：只放 schema/paths/logging 这类无业务逻辑的东西 | R:code:trajectory_pipeline/__init__.py | A:地基纪律 | S:可被任何模块 import，但本包不 import 任何功能模块——地基一旦变成依赖源，依赖方向就破了
+atomic.py[CG7T]: F:原子写：先写同目录临时文件再 os.replace 换上去，供全树落盘复用 | R:code:trajectory_pipeline/common/refine_sidecar.py,code:trajectory_pipeline/storage/write_p3.py | A:write_text_atomic,write_json_atomic | S:临时文件必须在同目录，跨盘 replace 不原子；写 JSON 一律 ensure_ascii=False
+body_lines.py[CG7S]: F:正文候选行：噪声规则与任务相关度打分的唯一真源 | R:code:trajectory_pipeline/common/view_candidates.py,code:trajectory_pipeline/assembler/observation_view.py | A:candidate_lines,candidate_lines_with_noise,is_noise_line,line_score,noise_dropped | S:分数只决定先后、不决定去留；去噪与去重只影响候选集，原始行另存
+elements.py[CG7S]: F:元素方言层：槽位名固定、值域随执行层词汇表变，把交互元素的 kind 槽与 text 槽按给定词汇写入存档形状 | R:code:trajectory_pipeline/common/view_candidates.py | A:element_role,element_name,element_json,vocabulary_of_archive_elements,element_keys | S:认不出的词汇表直接抛错、不猜；click 面用 html_tag、aria 面用 aria_role，两套键名不可混读
+field_limits.py[CG8T]: F:落盘与投影字段的长度与条数上限的唯一真源（H-41） | R:code:trajectory_pipeline/assembler/observation_view.py | A:ELEMENT_NAME_LIMIT,LINK_TEXT_LIMIT,BODY_BUDGET_CHARS,ELEMENT_COUNT_LIMIT,LINK_COUNT_LIMIT | S:上限只在这里定义，各处不得私设；改动会同时影响落盘形状与训练视图渲染
+rationale_text.py[CG6T]: F:rationale 文本的训练侧清洗，P3 与 T 共用：去掉空的「目前没有此前操作。」引导句 | R:code:trajectory_pipeline/assembler/views.py,code:trajectory_pipeline/assembler/task_view.py | A:strip_empty_history_lead_in,EMPTY_HISTORY_LEAD_IN | S:两条渲染路径都不互相 import，清洗口径只能靠这里共用；只在训练侧清洗，不改 P1 存档原文
+refine_sidecar.py[CG7L]: F:LLM 精炼旁挂的格式唯一真源：正文哈希、候选集键、sidecar 读写与索引 | R:code:trajectory_pipeline/refine/refiner.py,code:trajectory_pipeline/assembler/observation_view.py | A:body_key,selection_key,sidecar_path,read_sidecar,write_sidecar,load_index | S:精炼走旁挂、绝不写回 P1 取证存档；旁挂不存在等于没有精炼，不算错误；候选集键必须与渲染层同一算法
+view_candidates.py[CG7S]: F:元素与链接候选集的唯一真源：页面顺序、已剔噪去重，两处渲染共用同一份 | R:code:trajectory_pipeline/common/body_lines.py,code:trajectory_pipeline/common/elements.py,code:trajectory_pipeline/assembler/observation_view.py | A:element_candidates,link_candidates,read_blocks,element_matches_keep,link_matches_keep | S:精炼与渲染必须取同一份候选集，否则 LLM 选中的下标在另一边对不上；候选集顺序即页面顺序
+
+===/<repository>/trajectory_pipeline/llm/===
+__init__.py[IG9T]: F:LLM 客户端包的出口声明：全树唯一的 LLM 出口，结构化解析集中在这一层 | R:code:trajectory_pipeline/llm/client.py,code:trajectory_pipeline/llm/schema_parse.py | A:唯一出口纪律 | S:结构化输出解析必须走 schema_parse——本项目后端不强制 json_schema，模型会漂字段名、套 think
+client.py[IG9L]: F:OpenAI 兼容 chat-completions 客户端：配置、熔断、错误归因与一次性探针 | R:code:trajectory_pipeline/llm/schema_parse.py,code:trajectory_pipeline/perception/llm_perceptor.py | A:LLMClient,LLMConfig,ChatResult,classify_llm_failure,probe,dump_for_debug | S:凭据只从环境变量读，绝不进代码/测试/文档/日志，__repr__ 与异常消息都不吐 key；连续 4xx 熔断；usage 取不到就是 None，不补零
+schema_parse.py[CG8M]: F:结构化输出解析的共享容错层：括号平衡抠 JSON、引号修复、别名取值与宽松布尔/置信度 | R:code:trajectory_pipeline/llm/client.py | A:extract_json,extract_json_reporting,as_bool,as_str,as_confidence,field | S:红线是 raw CoT 不进任何持久化路径；每层容错都来自实测，认不出一律返回 None 不猜、不夹逼
+
+===/<repository>/trajectory_pipeline/rationale/===
+__init__.py[DA8T]: F:模块 4 的包入口：rationale 边写边生成（决策 D2/D3），动作+真实观察到位后立刻写 | R:code:trajectory_pipeline/rationale/writer.py,code:trajectory_pipeline/rationale/gates.py | A:边写边生成,D2,D3 | S:不做合成后兜底——闸门不过就显式落 gate_failed，不悄悄修好
+gates.py[DQ8L]: F:一致性闸门三查的纯代码内核：实体核查、因果核查、时序核查，外加套话与后见之明两个软信号 | R:code:trajectory_pipeline/rationale/lexicon.py,code:trajectory_pipeline/rationale/writer.py | A:gate,check_entities,check_causality,check_temporal_at,observation_shortfall,GateResult | S:本模块不调 LLM，是闸门的全部确定性判断；实体检的是过滤后的实体而不是原始抽取；前置步取袋不含本步（INC46）
+lexicon.py[DA8M]: F:rationale 的词法层：实体抽取、套话识别、后见之明表述，全部纯代码零 LLM | R:code:trajectory_pipeline/rationale/gates.py,code:trajectory_pipeline/common/elements.py | A:extract_entities,filter_entities,is_boilerplate,hindsight_spans,match_key,has_uncertain_tone | S:实体匹配键是 NFKC 归一+去全部空白+小写，别用原文直接比；合成实体拆不开就退回整串匹配
+writer.py[DA8L]: F:rationale 生成的语言层：为每一步写动作前动机、为决策单元写终局反思，失败一律是返回值 | R:code:trajectory_pipeline/rationale/gates.py,code:trajectory_pipeline/llm/client.py | A:write_one,write_reflection,render,render_history,WriteResult,Draft | S:喂给模型的视图里整条动作都不许出现 ref；失败返回三值结果而不是抛异常，且不写回 P1 存档
+
+===/<repository>/trajectory_pipeline/storage/===
+__init__.py[PD9S]: F:新契约读写的收拢点（P1/P2/P3/T），与存量 C1/C2/C3 完全隔离，并定义各产物目录 | R:code:trajectory_pipeline/storage/write_p3.py,code:trajectory_pipeline/storage/task_views.py | A:views_dir,task_views_dir,refined_dir,VIEW_NAMES | S:存储布局的权威在这里，assembler 侧只转发不另定路径；新契约与存量完全隔离，不共用目录
+read_p3.py[PD8T]: F:P3 三份视图 JSON 的唯一读实现，训练侧入口 | R:code:trajectory_pipeline/storage/write_p3.py,code:trajectory_pipeline/assembler/views.py | A:read_views,read_view | S:按 sample_id 直读目录、不问 P2 在不在，所以被判不进训练集的档其残留视图仍会被读到
+task_views.py[PD8S]: F:T 视图落盘的唯一写实现：单文件三视图合一，与 P3 同模态 | R:code:trajectory_pipeline/assembler/task_view.py,code:trajectory_pipeline/storage/__init__.py | A:write_task_view,read_task_view,TaskViewReport,PAYLOAD_KEYS | S:一个 Run 只落一个文件，三视图必须同在；原子写与 write_p3 同款
+write_p3.py[PD8S]: F:P3 三份视图 JSON 的唯一写实现 | R:code:trajectory_pipeline/assembler/views.py,code:trajectory_pipeline/storage/__init__.py | A:write_views,WriteReport | S:渲染语义在 assembler/views.py，本模块只管落盘；三份视图缺一份就是半套，不得只写其中一部分
+
+===/<repository>/trajectory_pipeline/docs/===
+01-架构总览.md[SG9L]: F:唯一的现行架构总览：模块地图、依赖方向、控制流、四个判断点、失败分支全集、persona 与 v1 目录职责 | R:code:AGENTS.md,code:trajectory_pipeline/__init__.py | A:分界,模块地图 | S:只讲是什么怎么走，纪律与红线以 AGENTS.md 为准；旧表述「LLM 是传感器不是驾驶员」已作废，现行分界是 agent runtime 探索、代码做护栏与调度
+
+===/<repository>/trajectory_pipeline/outcomerules/===
+__init__.py[DG8L]: F:outcome 解析口径的单一真源：站点级结论、任务级结论与按 URL 找 outcome 的逐档规则 | R:code:trajectory_pipeline/assembler/schema.py,code:trajectory_pipeline/assembler/closing.py | A:resolve,resolve_at,site_conclusions,site_entries,task_conclusion,SiteConclusion | S:按 URL 逐档试候选→落地→播放页，同档取末条；任务级结论看最后一个结论（owner 裁定 ②）；这些规则曾散在三处并漂过一次，不得在别处重写
+
+===/<repository>/trajectory_pipeline/refine/===
+__init__.py[DA8T]: F:正文精炼包入口：把硬裁前若干字换成模型选行 | R:code:trajectory_pipeline/refine/refiner.py,code:trajectory_pipeline/common/refine_sidecar.py | A:正文精炼 | S:精炼是筛选器不是摘要器，产物只落旁挂，不回写 P1 取证存档
+prompt.py[DA7S]: F:精炼提示词：把正文候选行、元素候选、链接候选三组编号候选交给模型挑选 | R:code:trajectory_pipeline/refine/refiner.py,code:trajectory_pipeline/common/view_candidates.py | A:build_user_payload,REFINE_SYSTEM,REFINE_PROMPT_VERSION,format_element_candidate | S:提示词是筛选器不是摘要器——模型只挑编号不写正文；候选编号与渲染层同一份候选集顺序
+reader.py[DA7M]: F:按文件格式把 P1 存档读成待精炼观察清单，不 import 装配层 | R:code:trajectory_pipeline/common/body_lines.py,code:trajectory_pipeline/common/view_candidates.py | A:iter_observations,ObservationSpec,body_of,action_target | S:自己读存档而不复用 assembler，避免依赖回指；正文挑法必须与渲染层同一份，否则精炼选中的行对不上
+refiner.py[DA8L]: F:正文精炼主流程：按字符预算送候选、解析并校验选择、输出预算回退重试与调用记账 | R:code:trajectory_pipeline/refine/prompt.py,code:trajectory_pipeline/llm/client.py,code:trajectory_pipeline/common/refine_sidecar.py | A:needs_refine,parse_selection,split_selection,validate_selection,RefineOutcome,RefineStep | S:让模型做选择、不让它写摘要；输出预算用尽与传输失败要分开处置并各自记账，重试预算有封顶
+
+===/<repository>/trajectory_pipeline/toolcatalog/===
+__init__.py[CB9L]: F:训练侧工具声明的唯一真源：工具/参数/方言定义、driver 到工具面的折算与 OpenAI 投影 | R:code:trajectory_pipeline/assembler/schema.py,code:trajectory_pipeline/assembler/views.py,code:trajectory_pipeline/assembler/task_view.py | A:surface_of_driver,defs_of,visible_defs,openai_function,dialect_of,by_name | S:P2/P3/T 的工具声明只能由它投影、不得手抄；面或方言认不出就抛错，不回落默认面；camoufox 面已停止产出但必须继续支持读旧证据
+
+===/<repository>/trajectory_pipeline/perception/===
+__init__.py[DA9T]: F:模块 3 语义感知的包入口：可替换插件，W1 规则版与 W3 LLM 版并列 | R:code:trajectory_pipeline/perception/base.py,code:trajectory_pipeline/perception/factory.py | A:插件化 | S:插件化的理由是硬约束——W1 必须在没有 LLM 时也能跑出素材，否则里程碑依赖倒置、失败归因要等执行器
+base.py[DA9M]: F:感知层契约：值对象、Perceptor 协议与判断题标识，是 perception 与 executor 之间唯一的契约面 | R:code:trajectory_pipeline/perception/questions.py,code:trajectory_pipeline/perception/factory.py | A:Observation,Decision,Question,Perceptor,LinkItem,InteractiveElement | S:executor 只 import 本模块、不 import 任何具体感知器实现；能力不可用时 answer=None，只有 False 才中断采集
+factory.py[DA8S]: F:感知层工厂与灰度开关：按 TRAJECTORY_PERCEPTOR 在 rule/llm/auto 之间挑实现 | R:code:trajectory_pipeline/perception/rule_perceptor.py,code:trajectory_pipeline/perception/llm_perceptor.py,code:trajectory_pipeline/llm/client.py | A:build_perceptor,configured_mode,describe | S:控制流不知道有几种感知器，选实现只发生在 CLI 边界；未知模式值直接抛错，不回退默认
+llm_perceptor.py[DA9L]: F:W3 LLM 感知器：护栏+语义混合体，问模型前先判观察够不够、把模型回的行落回真实存在的链接，并做付费墙与访问形态救济 | R:code:trajectory_pipeline/perception/base.py,code:trajectory_pipeline/perception/rule_perceptor.py,code:trajectory_pipeline/llm/client.py | A:LLMPerceptor,infer_paywall_type_from_evidence | S:缺了护栏三条就会把采集故障写成业务结论；模型原文的诊断摘录必须先剥思考再截；模型给的 ref 未命中词表是标注不是否决
+probe_llm.py[DA4S]: F:W3 一次性取证探针 v2：在真实存档上跑 LLM 感知并输出实测发现 | R:code:trajectory_pipeline/perception/llm_perceptor.py | A:run_case,main | S:不是生产代码，只用于取证；schema_parse 的每层容错都来自这里记录的实测，改动前先重跑
+questions.py[DA9L]: F:判断题注册表：一道题与它判 false 时归属的负样本分支在此只定义一次 | R:code:trajectory_pipeline/perception/base.py | A:REGISTRY,get,negative_branch_of,all_branches,question_of_branch,questions_of_branch | S:分支与题的绑定散落到控制流里迟早会漏一支、负样本池少一条；未知题 id 直接 KeyError 不返回 None；分支全集要排除 DEPRECATED_BRANCHES
+replay.py[DA7M]: F:感知层回放：在存档里的真实观察上跑不同感知实现并汇总分歧形态，不开浏览器 | R:code:trajectory_pipeline/perception/base.py,code:trajectory_pipeline/perception/rule_perceptor.py | A:replay_archive,cases_of,summarize,format_divergences | S:汇总只统计形态不统计对错——谁对必须人看 evidence；分歧输出必须带 evidence 摘要
+rule_perceptor.py[DA9L]: F:W1 规则感知器：只做确定性事实判定，付费墙/登录门/预告片的门禁证据判据都在这里 | R:code:trajectory_pipeline/perception/base.py,code:trajectory_pipeline/perception/questions.py | A:paywall_evidence,paywall_price_evidence,login_gate_evidence,subscription_wall_evidence,classify_paywall | S:故意做得很弱——语义判断一律 answer=None（I4）不猜；付费墙判据是唯一真源，带语境词检查，别在别处重写短语表
+
+===/<repository>/trajectory_pipeline/taskgen/===
+__init__.py[DB9T]: F:模块 1 任务生成的包入口：任务骨架 × persona 画像 × scenario 策略 → 任务表述 | R:code:trajectory_pipeline/taskgen/sampler.py,code:trajectory_pipeline/taskgen/skeleton.py | A:persona 与 scenario 正交 | S:persona 回答「谁在问」决定首轮表述，scenario 是存量策略；两者正交不可混
+normalizer.py[DQ8M]: F:判分保真检查：persona 只改表述不改判分的唯一执行者，不过就退回骨架原文 | R:code:trajectory_pipeline/taskgen/persona/renderer.py,code:trajectory_pipeline/taskgen/persona/lexicon.py | A:normalize,check_preserves_criteria,probe_report,build_instance | S:这条铁律必须由代码执行不能只靠纪律；判定不过一律退回骨架原文，不许渲染结果带病进批次
+rewriter.py[DB6T]: F:LLM 改写层接口：Rewriter 协议与 W1 的空实现 NullRewriter | R:code:trajectory_pipeline/taskgen/persona/renderer.py | A:Rewriter,NullRewriter | S:W1 的空实现是刻意留白不是没写完；接口定死后改写能力接入不得移动判分保真检查的位置
+sampler.py[DB8M]: F:persona × 骨架交叉采样，产出可执行的 TaskInstance 序列与采样记账 | R:code:trajectory_pipeline/taskgen/persona/library.py,code:trajectory_pipeline/taskgen/normalizer.py,code:trajectory_pipeline/taskgen/skeleton.py | A:sample_tasks,SampleBatch,SamplingReport,probe_skeletons | S:采样记账（实际落地的维度分布与降级率）必须随批次打印；种子 SALT 固定，换种子等于换实验条件
+skeleton.py[DB8L]: F:任务骨架：存量 tasks.yaml 的只读解析、片名抽取、检索模式判定与判分要求推导 | R:code:trajectory_pipeline/taskgen/data/tasks.yaml,code:trajectory_pipeline/taskgen/persona/lexicon.py | A:load_skeletons,parse_skeleton,extract_title,TaskSkeleton,TaskInstance,Constraint | S:片名抽不到返回 None 不猜；模式判定是纯字符串事实不含语义猜测；骨架不可用显式抛错、不静默返回空
+
+===/<repository>/trajectory_pipeline/taskgen/data/===
+tasks.yaml[FW9L]: F:任务库真源：每条 task 的 task_id/task_type/dimension/initial_request 与 output_contract | R:code:trajectory_pipeline/taskgen/skeleton.py,code:trajectory_pipeline/assembler/contracts.py | A:schema_version,tasks,output_contract | S:output_contract 只在这里，P1 存档里没有，P2 判终局答复必须按 task_id 回来查；本文件只读，骨架解析不写回
+
+===/<repository>/trajectory_pipeline/taskgen/persona/===
+__init__.py[DB8T]: F:用户画像库的包入口：四维度 + 2 标记的 PersonaProfile 与 70-30 配比 | R:code:trajectory_pipeline/taskgen/persona/schema.py | A:PersonaProfile,has_standard,content_tier | S:维度对应可观察的语言特征而不是凭空标签；70-30 配比是采样约束，别在渲染层临时改
+lexicon.py[DB8M]: F:各 persona 维度的语言特征表：开场白、品类词、指代渲染与约束探针，纯数据加确定性查表 | R:code:trajectory_pipeline/taskgen/persona/schema.py,code:trajectory_pipeline/taskgen/persona/renderer.py | A:DIMENSION_FEATURES,OPENERS,GENRE_TERMS,CONSTRAINT_PROBES | S:纯查表零 LLM；REQUIRED_PROBE_KEYS 决定判分保真检查的必检项，增删会直接改变归一判定
+library.py[DB8M]: F:画像库的加载、覆盖度体检与分层采样，先体检再采样 | R:code:trajectory_pipeline/taskgen/persona/library.yaml,code:trajectory_pipeline/taskgen/persona/schema.py | A:load_library,PersonaLibrary,LibraryError | S:顺序不能换：先体检再采样；库不可用显式抛错不静默降级；库视为不可变——改库就是换实验条件
+library.yaml[FP8M]: F:用户画像库数据：persona × scenario 交叉采样的 persona 侧输入 | R:code:trajectory_pipeline/taskgen/persona/library.py | A:personas,scenarios | S:改前先跑 check-persona 看覆盖度与退化维度；某维度只落两档时分母小到单条样本就能翻转结论
+renderer.py[DB8M]: F:persona 到首轮表述的代码级确定性渲染，不经 LLM | R:code:trajectory_pipeline/taskgen/persona/lexicon.py,code:trajectory_pipeline/taskgen/skeleton.py | A:render,is_compatible,compatible_count,RenderResult | S:渲染走代码不走 LLM；配对不兼容在渲染前过滤，采样前先报可配对数，避免跑完才发现大半组合被拦
+schema.py[DB8S]: F:PersonaProfile 的值对象与四维度取值域定义 | R:code:trajectory_pipeline/taskgen/persona/lexicon.py | A:PersonaProfile,load_profile,DIMENSION_DOMAIN | S:取值域在这里定义，渲染与采样只读不另立；非法画像在加载时校验失败而不是运行中改
+
+===/<repository>/trajectory_pipeline/executor/===
+__init__.py[AB9T]: F:模块 2 代码执行循环的包入口：控制流在这里，代码做护栏、LLM 只做探索 | R:code:trajectory_pipeline/executor/orchestrator.py,code:trajectory_pipeline/executor/agent_loop.py | A:控制流 | S:分支决定权、成功判定权、会话管理权、批次调度权都在本模块的代码里，不得交给 LLM
+actions.py[AB9L]: F:动作流定义：动作与工具参数的唯一定义处，P1 的 steps[] 与 P2 六件套第 ④⑤ 件都从这里出 | R:code:trajectory_pipeline/perception/base.py,code:trajectory_pipeline/common/elements.py | A:Action,ActionStep,ActionTarget,target_params,goto,click | S:Action 与 ActionTarget 刻意不含 ref 与页面句柄；target_params 是面方言派发的唯一出口，别处不得自己拼驱动参数
+agent_loop.py[AB9L]: F:站内导航语义段的自主循环：三种任务一个循环，把模型每一步的 think+tool 指令校验后执行并落 steps | R:code:trajectory_pipeline/executor/actions.py,code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/gatekeeper.py | A:AgentTask,AgentBudget,parse_instruction,AgentBackend,SelectedRef | S:指令形状不合契约返回 None、不补默认值；分支折算只有 _branch_of 一处；agent 的失败必须收敛回代码控制的出口
+arbitration.py[AB8L]: F:L5 仲裁层：把 L3 rule/L4 VLM/L2 信号/L1 ffprobe 按权重合成 21 分支的最终判定 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/probe/media_probe.py | A:arbitrate,L5Verdict,_pick_winner | S:分支全集 20 活跃 + 1 deprecated（login_wall_or_blocked），判定层不主动产出 deprecated；加权不是投票，分歧要能追溯到来源
+archive.py[PB9L]: F:P1 落盘与负样本池并池：观测存档与负样本的唯一出口 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/integrity.py | A:P1Archive,scan_credentials,select_archives,CredentialLeak | S:凭据命中即 fail-closed 拒绝写盘；P1 是后续所有环节的输入，落盘纪律比其他落盘点更严
+branch_eras.py[AB7M]: F:分支口径代：判断一条分支是哪版规则判出来的，并按代给出分布与前置事实降级行 | R:code:trajectory_pipeline/executor/branches.py | A:BranchEra,era_for_date,split_archives_by_era,branch_distribution_by_era,guard_downgrades | S:按存档 mtime 判代只是代理不是事实——P1 不带时间戳；跨代比较前先说清口径
+branches.py[AB9L]: F:失败分支账本：负样本池的唯一入池口，含 20 条活跃分支标签、前置事实判据与终局形态判据 | R:code:trajectory_pipeline/executor/gatekeeper.py,code:trajectory_pipeline/perception/questions.py | A:RunLedger,SiteOutcome,BRANCH_LABELS,BRANCH_PRECONDITION,precondition_failed,terminal_shape_branch | S:分支名不在注册表就当场抛 UnknownBranch 不静默落盘；贴标签前必须核 BRANCH_PRECONDITION，前置事实不成立一律降 unresolved
+cli.py[EQ9L]: F:新树 CLI 入口：run/采集/复核/池维护等全部子命令与参数定义，是命令面的事实标准 | R:code:trajectory_pipeline/executor/orchestrator.py,code:trajectory_pipeline/assembler/builder.py,code:trajectory_pipeline/executor/review_queue.py | A:cmd_run,argparse 子命令 | S:参数与退出码以本文件 argparse 为实现标准，文档副本不算；缺必要配置即报错，不静默降级；手工 run 必须给 --title
+degraded.py[AR7S]: F:观察降级标记按坏在哪一块分类：body/links/elements/nav/other | R:code:trajectory_pipeline/executor/dom.py,code:trajectory_pipeline/executor/browser/camofox_driver.py | A:block_of,blocks_of,blocks_candidate_extraction,BLOCK_BODY | S:未知标记归 other 而不是丢弃；降级只说明某一块坏了，不等于没有模型动作，别拿它当结论代理
+dom.py[IG7L]: F:DOM 预处理：快照/正文/链接/交互元素的解析与清洗，必需项不是优化项 | R:code:trajectory_pipeline/common/field_limits.py,code:trajectory_pipeline/executor/gatekeeper.py | A:parse_snapshot,parse_body_text,parse_links,parse_interactive_elements,clean_body,is_mojibake | S:正文截断有两个来源都要算（H-41）；乱码只计数不下判断；元素解析认不出列式形状就空白返回不猜
+downgrade.py[AQ7L]: F:按判据把不成立的判定降为 unresolved：取证后的处置动作，含逐条挑选与原子写回 | R:code:trajectory_pipeline/executor/archive.py,code:trajectory_pipeline/executor/branches.py | A:apply_downgrades,select_by_url,select_by_evidence,apply_to_root | S:人工裁定过的记录不得被机器覆盖；visits[].success 必须与 outcome 一起翻；reason 会原样进 evidence，过凭据闸门
+dual_run.py[AQ7L]: F:双跑对账：同一批任务在两个执行层各跑一遍逐条比，P5 的验收判据 | R:code:trajectory_pipeline/executor/archive.py,code:trajectory_pipeline/executor/browser/element_basis.py,code:trajectory_pipeline/toolcatalog/__init__.py | A:pair_pages,summarize,SideSummary | S:缺档就缺着不填 0（填 0 会被读成一条都没被过滤）；驱动名认不出记 unknown 并在报告点名，不猜
+gatekeeper.py[AS9L]: F:Gatekeeper：外部判断与恢复控制的统一拦截点，含反爬识别、登录墙/付费墙强度闸与死循环检测 | R:code:trajectory_pipeline/perception/rule_perceptor.py,code:trajectory_pipeline/executor/branches.py | A:detect_block,is_login_wall,is_paywall,intercept,DeadLoopDetector,Verdict | S:强信号三判据（≥1强+≥1弱 / ≥2强 / ≥1强+价格），裸词表命中不算；三档处置阻断→升级→fail-closed，agent 的失败必须收敛回代码出口
+integrity.py[AQ8L]: F:P1 存档完整性门禁：把逐条打开存档读 evidence 核对变成可跑的检查 | R:code:trajectory_pipeline/executor/archive.py | A:check_archive,IntegrityReport,Finding | S:坏档返回 None 不抛；与 schema 的缺件口径分别实现、同口径；跨存档检查池里的负样本是否被同 URL 成功记录推翻
+label_sync.py[AQ6S]: F:把存档里没跟上分支的标签改对，历史存量的补救通道 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/downgrade.py | A:label_fixes,sync_archive_labels,sync_to_root | S:只改标签不改判定；保留 branch_before_* 戳，历史可追溯
+mode.py[AC7T]: F:执行器模式灰度开关：scripted 与 agent | R:code:trajectory_pipeline/executor/orchestrator.py,code:trajectory_pipeline/executor/agent_loop.py | A:configured_mode,EXECUTOR_MODES,ENV_EXECUTOR_MODE | S:灰度只在构造期——一批存档要么整批 scripted 要么整批 agent；未知值抛错不猜
+negative_rules.py[AQ7S]: F:负样本池的成员资格：一条判定三处同源，池成员按两段口径算 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/assembler/excluded.py | A:is_pool_member_branch,pool_member_keys,excluded_pool_keys | S:两段口径缺一段就出现数字悄悄不对；unresolved 等非样本分支不进池
+orchestrator.py[AB9L]: F:主控制流：搜索→取候选→逐站点遍历→记账，RunRecord 与 P1 落盘主体都在这 | R:code:trajectory_pipeline/executor/agent_loop.py,code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/archive.py | A:RunConfig,RunRecord,Orchestrator | S:本文件不做业务语义判断（是不是播放站/播不播得动），全部交给 Perceptor；采集面认不出记 unrecorded 并点名，不抛
+plan.py[AW7M]: F:执行计划消费端：读 taskgen gen --out 的产物并校验成可执行任务 | R:code:trajectory_pipeline/taskgen/sampler.py,code:trajectory_pipeline/executor/orchestrator.py | A:load_plan,parse_plan,LoadedPlan,PlanSkip | S:交接面是文件格式不是 import；计划不可用显式抛；被跳过的记录必须留理由，否则少跑的那些就消失了
+pool_add.py[PB7M]: F:把人工补判的真负样本并进池：写入时的那一半，逐条给判定与拒并理由 | R:code:trajectory_pipeline/executor/archive.py,code:trajectory_pipeline/executor/branches.py | A:collect_candidates,add_from_root,refusal_text,Candidate | S:拒并四类（quarantine/contradicted/stale_branch）都要留痕；池身份按 (url, branch) 键去重
+pool_drop.py[PB7S]: F:按 URL 逐条撤掉负样本池里的行，判据在命令行动作在这里 | R:code:trajectory_pipeline/executor/archive.py | A:drop_from_root,select_rows | S:同组条件 AND、URL 片段之间 OR；撤池日志会原样写 reason 与整条池行，必须过凭据闸门
+relabel.py[AQ7L]: F:把标签错了但仍是负样本的记录改分支：按池去重键聚合候选，算出改哪些并哪些拒哪些 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/downgrade.py | A:plan_relabels,check_target,check_attribution,Plan,Candidate | S:换分支必须核归属，不成立的拒改；plan 阶段不碰盘；select_all 会改每一条，属危险操作
+review_queue.py[AW8L]: F:人工复核队列：W1 正样本的唯一来源，抽复核项写队列、回填裁定并同步 visits.success | R:code:trajectory_pipeline/executor/archive.py,code:trajectory_pipeline/executor/branches.py | A:collect,write_queue,apply_verdicts,ReviewItem,VERDICTS | S:OK 正样本只能来自人工裁定；覆盖写前先把已填裁定抽到裁定档；人工输入写盘必须过凭据闸门
+
+===/<repository>/trajectory_pipeline/executor/browser/===
+__init__.py[IR7T]: F:执行层包入口：面向 MCP 浏览器（obscura 已定稿、camofox 为当前执行层） | R:code:trajectory_pipeline/executor/browser/page_driver.py,code:trajectory_pipeline/executor/browser/driver_factory.py | A:执行层 | S:驱动实现可换，但对外只暴露 PageDriver 原语；业务语义不得下沉到这一层
+access_surface.py[IO7S]: F:采集面词表：这次浏览发生在哪张面上，以及跨面比较前先问两面是不是同一张面 | R:code:trajectory_pipeline/executor/browser/driver_factory.py | A:check_surface,surface_of_driver,same_surface,ACCESS_SURFACES | S:认不出的面代号直接抛；same_surface 返回 None 表示不可判定，不能当 False 用
+aria_snapshot.py[IG7S]: F:aria_snapshot() 文本的纯解析：playwright 格式知识的唯一落点，不碰浏览器 | R:code:trajectory_pipeline/executor/browser/camofox_driver.py | A:parse_nodes,AriaNode | S:只解析文本、不发起浏览器调用；格式知识集中在此，别散到驱动里
+camofox_driver.py[IN9L]: F:camofox-browser 的 PageDriver 实现：MCP 工具面映射、观察清洗、降级标记与丢弃原因 | R:code:trajectory_pipeline/executor/browser/page_driver.py,code:trajectory_pipeline/executor/browser/camofox_session.py,code:trajectory_pipeline/executor/dom.py | A:CamofoxDriver,DROP_REASONS,DEGRADED_NAV_UNSETTLED | S:要分清「页已不在」「上游执行层故障」与「站点打不开」三类失败；丢弃/降级必须如实记标记，不能悄悄丢数据
+camofox_session.py[IN8L]: F:camofox 执行层会话：MCP stdio 通道、标签页栈与指纹读数，一个 Run 一份 | R:code:trajectory_pipeline/executor/browser/mcp_client.py,code:trajectory_pipeline/executor/browser/camofox_driver.py | A:CamofoxSession,CamofoxToolError | S:上游 tool 错误要解析成结构化异常；会话按 Run 隔离，跨 Run 复用会串指纹
+driver_factory.py[IE7S]: F:执行层装配的唯一入口：按 kind 造驱动 | R:code:trajectory_pipeline/executor/browser/camofox_driver.py,code:trajectory_pipeline/executor/browser/obscura_driver.py,code:trajectory_pipeline/executor/browser/page_driver.py | A:make_driver,SUPPORTED_KINDS | S:生产代码里不许直接 new 驱动；kind 未知直接报错不回落默认
+element_basis.py[IA7M]: F:跨面可比的元素计数口径：用同一把尺子算两本元素账与过滤阶梯 | R:code:trajectory_pipeline/executor/dual_run.py,code:trajectory_pipeline/executor/browser/camofox_driver.py | A:ElementBasis,filter_ladder,ladder_stages,parse_shared_basis | S:两面 elements_total 不同义，跨面比较必须走共享口径；阶梯前四档不含截断，SHARED_LIMIT 变了口径就变了
+mcp_client.py[IN8M]: F:MCP stdio 传输层：只管把 JSON-RPC 送出去、把文本取回来 | R:code:trajectory_pipeline/executor/browser/camofox_session.py | A:McpClient,McpError,resolve_executable,ToolResult | S:本模块不认识任何 server 的 tool 名、不解析返回格式；传输失败调用方必须 fail-closed
+mcp_probe.py[IN6M]: F:探测 MCP server 暴露的 tool 清单，做 schema 漂移回归 | R:code:trajectory_pipeline/executor/browser/mcp_client.py | A:probe,EXPECTED_PRIMITIVES,render | S:执行层原语映射依赖这份清单，server 升级可能改名增删；探针必须能随时重跑对比
+nav_failure.py[IR7S]: F:导航失败的机器码判据：「真·站点不可达」的唯一依据 | R:code:trajectory_pipeline/executor/browser/page_driver.py | A:site_unreachable,site_unreachable_codes | S:只认机器码，不从错误文案语义推断；判错会把执行层故障记成站点不可达
+obscura_driver.py[IN8L]: F:obscura 的 PageDriver 实现：格式知识集中在此，含红线 tool 拦截 | R:code:trajectory_pipeline/executor/browser/mcp_client.py,code:trajectory_pipeline/executor/browser/page_driver.py | A:ObscuraDriver,_assert_tool_allowed | S:obscura 没有 role+name 定位路径，跨面调用要挡住；红线 tool 在 _call 唯一闸门处拦
+page_driver.py[IE8M]: F:PageDriver 协议：执行层与浏览器之间唯一的稳定契约，只暴露原子原语与失败分类异常 | R:code:trajectory_pipeline/executor/browser/driver_factory.py,code:trajectory_pipeline/perception/base.py | A:PageDriver,PageContext,DriverError,DriverSessionError,StaleContextError | S:只暴露原子原语、不封装业务语义；执行层故障与真·站点不可达是两类异常，处置不同；观察与页世代必须绑成不可分单元
+probe_observe.py[IQ6M]: F:端到端真实采集探针：验证驱动接线与可机械验证的契约 | R:code:trajectory_pipeline/executor/browser/camofox_driver.py,code:trajectory_pipeline/executor/dom.py | A:check,main | S:验证的是接线不是格式知识；真实联网探针，不进常规门禁
+probe_result_titles.py[IQ5S]: F:搜索结果标题抽取探针：回答 RESULT_SELECTORS 还跟不跟得上搜索引擎 | R:code:trajectory_pipeline/executor/steps/search.py | A:main,ENGINES | S:选择器会随引擎改版失效，失效时必须重跑本探针确认而不是改判据
+probe_returns.py[IQ5S]: F:取证各 tool 的真实返回格式，用实测固化 Observation 字段设计 | R:code:trajectory_pipeline/executor/dom.py,code:trajectory_pipeline/executor/browser/mcp_client.py | A:probe,render,_probe_click | S:不凭 tool 描述猜返回格式；dom.py 的解析规则来自这里的实测，改解析前先重跑
+
+===/<repository>/trajectory_pipeline/executor/probe/===
+__init__.py[IQ6S]: F:HTTP 层探测工具集入口：L0 静态可达性与 L1 媒体解析 | R:code:trajectory_pipeline/executor/probe/static_probe.py,code:trajectory_pipeline/executor/probe/ffprobe.py | A:L0,L1 | S:探测层只产事实不下分支结论，分支映射另行调用
+ffprobe.py[IA7L]: F:L1 媒体解析：HTTP 拉页 + iframe 一跳 + ffprobe 直连，无浏览器 | R:code:trajectory_pipeline/executor/archive.py | A:probe,MediaProbeResult,ffprobe_available | S:只做一跳 iframe 不递归；ffprobe 不存在时必须能判出来而不是静默判失败
+media_probe.py[IA7L]: F:L2 浏览器媒体探针：JS-aware 采样两次取 progress，产出对齐 EXPECTED_PRIMITIVES 的六字段信号 | R:code:trajectory_pipeline/executor/browser/page_driver.py,code:trajectory_pipeline/executor/branches.py | A:probe,signal_from_samples,MediaSignal,BrowserProbeResult | S:必须采两次才能判 progress；探测层不下分支结论，只给信号
+static_probe.py[IA6M]: F:L0 静态可达性探测：HTTP 层拉页、重定向环与标题提取 | R:code:trajectory_pipeline/executor/dom.py,code:trajectory_pipeline/executor/archive.py | A:probe,StaticProbeResult | S:只给 broken/blocked/None 三档；重定向环按阈值判，不无限跟随
+
+===/<repository>/trajectory_pipeline/executor/review/===
+__init__.py[IQ6T]: F:L4 复核层的包入口：VLM 复核契约与真视觉实现 | R:code:trajectory_pipeline/executor/review/vlm_reviewer.py,code:trajectory_pipeline/executor/review/multim_vlm.py | A:L4 | S:复核只产判定与证据，不直接写分支账本
+multim_vlm.py[IA7L]: F:L4 真视觉复核：把多模态 LLM 接到 VLMReviewer 契约上 | R:code:trajectory_pipeline/executor/review/vlm_reviewer.py,code:trajectory_pipeline/llm/schema_parse.py | A:MultimVLMReviewer,build_reviewer | S:凭据从环境读、不进代码；后端不可用时 fail-closed 返回不确定，不编判定
+vlm_reviewer.py[IA7L]: F:L4 VLM 复核契约与启发式实现：6 字段输出 schema（label/paywall_type/price 等） | R:code:trajectory_pipeline/executor/probe/media_probe.py,code:trajectory_pipeline/executor/arbitration.py | A:VLMReviewer,VLMReviewInput,VLMReviewResult,HeuristicVLMReviewer | S:启发式只是首实现，不能当语义真相；价格抽不到返回 (None, None) 不猜
+
+===/<repository>/trajectory_pipeline/executor/steps/===
+__init__.py[AB9T]: F:执行步骤包：业务语义的唯一栖身处 | R:code:trajectory_pipeline/executor/steps/visit.py,code:trajectory_pipeline/executor/steps/search.py | A:业务语义边界 | S:browser/ 只暴露原子原语，任何业务判断必须落在本包，驱动层不留可被 LLM 触达的决策面
+agent_intermediate.py[AB8M]: F:B/C 中间页访问的 agent 形态薄壳：进站与外链校验段共用，页面内那段换人 | R:code:trajectory_pipeline/executor/agent_loop.py,code:trajectory_pipeline/executor/steps/aggregator.py | A:visit_aggregator_agent,visit_article_agent | S:本函数不抛异常（批处理纪律）；进站段必须与 scripted 版同口径，否则两面结果不可比
+agent_visit.py[AB8S]: F:逐站点遍历的 agent 形态薄壳：进站段与 PLAYER_OK 段共用，站内那段交给 agent | R:code:trajectory_pipeline/executor/agent_loop.py,code:trajectory_pipeline/executor/steps/visit.py | A:agent_visit | S:结果形状必须与 scripted 的 visit_site 一致，分支记账仍由 RunLedger 负责
+aggregator.py[AB8M]: F:聚合站访问链（路径 B）：确认是不是聚合站、开采入口、逐外链过校验 | R:code:trajectory_pipeline/executor/steps/link_check.py,code:trajectory_pipeline/executor/branches.py | A:visit_aggregator,resolve_into_candidates,selected_links,IntermediateResult | S:本函数不抛异常；聚合判定 False 要落 not_aggregator 负样本而不是静默跳过
+article.py[AB7T]: F:文章页访问链（路径 C）：选正文引荐外链并逐条校验 | R:code:trajectory_pipeline/executor/steps/aggregator.py,code:trajectory_pipeline/executor/steps/link_check.py | A:visit_article | S:本函数不抛异常；外链不是终点，必须过 link_check 再当候选
+link_check.py[AB8M]: F:外链校验：点过去之前先开 tab 观察一遍，识别确认页与跳转目标 | R:code:trajectory_pipeline/executor/steps/aggregator.py,code:trajectory_pipeline/executor/actions.py | A:resolve_referral,is_confirm_page,eligible_referral_hrefs,ReferralResolution | S:感知层返回 None 时才用启发式提取兜底；关校验 tab 失败只记账不影响解析结论
+reachability.py[AR7S]: F:代码层可达性判定：unreachable_hard 的唯一产地 | R:code:trajectory_pipeline/executor/browser/page_driver.py,code:trajectory_pipeline/executor/steps/search.py | A:probe,check_landing,Reachability | S:范围极窄——只有导航抛 DriverError 才算不可达；比 URL 时去尾斜杠与 fragment，否则正常落地会被算成重定向
+search.py[AB8L]: F:检索步骤：构造搜索页、剔除结构性无效链接、取回候选站点与结果标题 | R:code:trajectory_pipeline/executor/degraded.py,code:trajectory_pipeline/perception/base.py | A:search_url,build_query,exclusion_reason,Candidate,result_titles,engine_redirect_engine | S:只取候选不判断哪个能看；未知引擎抛错不猜默认；结果标题只在两个数组等长时才认，取不到返回空串
+site_search.py[AB8L]: F:最小站内搜索：首页型候选先找片再核验，含回车与点搜索按钮两条提交路径 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/common/elements.py | A:site_search,is_site_homepage,SiteSearchResult | S:首页控件是推荐位内容、与目标片名无关，必须先站内搜索再核验；元素词表认不出就抛，不猜
+visit.py[AB9L]: F:逐站点遍历的完整判断链：进站、观察、判断点、开合 tab 与记账 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/gatekeeper.py,code:trajectory_pipeline/executor/steps/search.py | A:visit_site,enter_site,judge_player,VisitResult,admit_landing_host | S:只做编排——判断交给 Perceptor、分支交给 RunLedger；本函数不抛异常；同落地 host 的访问要有上限
+
+===/<repository>/trajectory_pipeline/evaluation/===
+__init__.py[TQ9T]: F:模块 6 评估体系的包入口：三层瀑布的上岗条件（代码断言、全量、与黄金集一致率） | R:code:trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md,code:trajectory_pipeline/evaluation/cli.py | A:三层瀑布 | S:上岗线数值与口径以台账为准，本包不自行放宽；评估只读产物，不回头改采集结论
+_fail_closed_notes.py[TQ6T]: F:fail-closed 白名单的私有镜像：让 scout 判「采集/仲裁层主动弃权」而不反向 import 采集层 | R:code:trajectory_pipeline/executor/arbitration.py,code:trajectory_pipeline/executor/review_queue.py | A:is_fail_closed_note | S:真源在采集层，镜像只为切断依赖方向；真源增删口径时必须同步，否则弃权会被当成判错
+_non_sample_branches.py[TQ6T]: F:非样本分支的私有镜像：scout 判「没判出来 ⇒ 不进 positive」的口径 | R:code:trajectory_pipeline/executor/branches.py | A:is_non_sample_branch | S:真源在 executor.branches.NON_SAMPLE_BRANCHES；镜像不同步会把未判定混进正样本
+access_surface.py[TO7T]: F:评估侧的采集面入口：从标注行读面，再比两面是否相同 | R:code:trajectory_pipeline/executor/browser/access_surface.py | A:surface_of_annotation | S:词表与判定住在采集侧，本模块只做标注行读取；缺键与 unrecorded 一律记未记录，不猜面
+cli.py[EQ8L]: F:模块 6 的命令行入口：评分器此前没有任何调用方，本文件是它们的调用点 | R:code:trajectory_pipeline/evaluation/scorers/__init__.py,code:trajectory_pipeline/executor/cli.py | A:evaluate,_call_scorer | S:刻意不挂进 executor.cli——评估与采集是两条命令面；评分器必须经此调用，别在别处直接调
+goto_trace.py[TQ7M]: F:goto URL 溯源断言：批次级幻觉 goto 检查器 | R:code:trajectory_pipeline/executor/actions.py | A:check_record,check_batch | S:scripted 下 URL 与候选对应是代码保证的恒真式，本检查专为 agent 模式设；锚点只来自观察与初始候选，别引入外部事实
+judge_backend.py[TC7T]: F:评估链 LLM 裁判后端的装配点：唯一从环境变量建客户端的入口 | R:code:trajectory_pipeline/llm/client.py | A:judge_client_from_env | S:凭据只从环境读；缺配置返回不可用而不是编一个默认后端
+observation_match.py[TQ7S]: F:证据锚定：判「判分理由有没有引用观察里的具体东西」 | R:code:trajectory_pipeline/common/body_lines.py | A:evidence_anchored,anchored_phrases,text_anchor | S:两处问同一问题的实现只能有一份，否则「理由含糊率」会分化；锚定不等于判对
+
+===/<repository>/trajectory_pipeline/evaluation/batch/===
+__init__.py[TQ8T]: F:批次级断言层入口：rubric v1.3 的 B-1..B-5，一批就是一个 run | R:code:trajectory_pipeline/evaluation/batch/asserts.py,code:trajectory_pipeline/evaluation/batch/report.py | A:批 = 一个 run | S:批次级断言每个 run 一份，量的是整条 run 的事实，不能挪到样本级去判
+asserts.py[TQ9L]: F:批次级断言 B-1..B-5：动作 schema 合规、检索覆盖、语义一致率、观察完整性、站点级分母 | R:code:trajectory_pipeline/executor/actions.py,code:trajectory_pipeline/executor/degraded.py,code:trajectory_pipeline/evaluation/scorers/__init__.py | A:RunAsserts,AssertReading,_assert_b1,_assert_b2,_assert_b3 | S:测不成要报测不成，不能记成不通过；明细截断要说还剩几条，否则读数看着全过
+report.py[TQ8M]: F:批次级断言的生产落盘：把 asserts 接到生产链，写 batch_asserts.json 供闸门读 | R:code:trajectory_pipeline/evaluation/batch/asserts.py,code:trajectory_pipeline/evaluation/golden/splits.py | A:build_batch_asserts,write_batch_asserts,load_batch_asserts | S:输入不成立报 BatchReportError（是测不成不是判不过）；缺 (task, run) 键 fail-closed；读存档优先人工复核档
+
+===/<repository>/trajectory_pipeline/evaluation/calibration/===
+__init__.py[TQ8T]: F:校准回路包入口（方案 16）：把不一致从报表数字变成可指认的对象，只做只读派生 | R:code:trajectory_pipeline/evaluation/calibration/snapshot.py | A:只读派生 | S:只读冻结档与 candidates，不回头改冻结档；派生结果要能重算逐字节相同
+buckets.py[TQ7S]: F:六桶归属的封闭集：前置事实、责任方与回路 | R:code:trajectory_pipeline/evaluation/calibration/triage.py | A:require_bucket,is_human_only,owner_of,loop_of | S:未登记桶抛 KeyError，不猜不回落不建桶；某桶只能人填（D-C3），机器不得代填
+d10_readout.py[TQ9L]: F:D-10 三态口径只读读数：区分代码弃权与代码判错，并出署名分层 | R:code:trajectory_pipeline/evaluation/calibration/snapshot.py,code:trajectory_pipeline/evaluation/golden/alignment.py | A:classify_rows,reading_of,load_frozen_rows,snapshot_facts | S:弃权不等于判错——三态口径不能合成二态；读数失败退 2，不是读成 0%；快照与冻结档必须是同一版
+disagreement.py[TQ7L]: F:分歧卡：从全量快照筛出有差异的行，并分离采集侧账 | R:code:trajectory_pipeline/evaluation/calibration/snapshot.py,code:trajectory_pipeline/evaluation/calibration/buckets.py | A:cards_from_snapshot,disagreement_id,summarize_cards,write_cards | S:跨面且采集侧分支的差异记采集侧账、不出卡；卡 id 稳定可复现；pred 与卡上尺子面不同版时可比性要显式判
+evidence.py[TQ7L]: F:分歧卡的现场读数：把冻结行反查回轨迹与观察，附 rubric 条款原文 | R:code:trajectory_pipeline/evaluation/calibration/disagreement.py,code:trajectory_pipeline/evaluation/scorers/rubric_version.py | A:card_digest,row_digest,trajectory_digest,load_clauses,observation_digest | S:只报事实不判「这页是不是播放站」；条款读不到返回空串并印不可用标记，不编原文
+gate.py[TQ8L]: F:冻结时闸门：把 verify 挂进冻结下一版这一步，输出通过/驳回/测不成三档退出码 | R:code:trajectory_pipeline/evaluation/calibration/verify.py,code:trajectory_pipeline/evaluation/calibration/snapshot.py | A:run,resolve_versions,ensure_snapshot,assert_gold_comparable | S:测不成是退出码 2，不能报成驳回；金标或标签在两版之间变过就是新基线、与前版不可比
+goldwork.py[TQ7L]: F:软维度金标填表盘：为 d2/d4/d5/d6 的 ungraded 出可填工作表与状态计数 | R:code:trajectory_pipeline/evaluation/calibration/provenance.py,code:trajectory_pipeline/evaluation/golden/dim_scores.py | A:build_gold_worksheet,parse_dims,summarize | S:维度解析 fail-closed；评分锚读不到返回空表不编；填表是人的活，机器只出表
+judge_pairs.py[TQ7L]: F:judge 逐行读数转成 T-2/T-3 的配对输入，并记配不上的账 | R:code:trajectory_pipeline/evaluation/calibration/worklist.py,code:trajectory_pipeline/evaluation/golden/builder.py | A:convert,row_key,verdicts_of,JudgePairError | S:配对键必须自带 (task,run,url)，不留按 url 猜的余地；形状不对退 2，不是驳回；金标侧缺维要单列
+provenance.py[TQ7M]: F:评分面出处台账：版本级登记与面感知可比性 | R:code:trajectory_pipeline/evaluation/scorers/rubric_version.py | A:face_of_dimension,face_version_of,read_provenance,write_provenance,FACES | S:维度未登记面记 unknown 不猜；跨版本比较前必须先问两面是不是同一张面
+sampling.py[TQ7L]: F:分层抽样器 S0–S3：人工判读的样本按层抽，含「一致但落两端」的对照层 | R:code:trajectory_pipeline/evaluation/calibration/triggers.py,code:trajectory_pipeline/evaluation/calibration/snapshot.py | A:build_sample,assign_strata,Stratum | S:只抽分歧会把问题估大，必须留对照层估假阴性；定序用种子哈希不碰 RNG；候选不足就少给不补
+snapshot.py[TQ8L]: F:全量逐行预测快照：把金标与预测按行对齐成 agree/detail_mismatch/disagree/tier_gap/ungraded | R:code:trajectory_pipeline/evaluation/golden/alignment.py,code:trajectory_pipeline/evaluation/calibration/provenance.py | A:build_snapshot,iter_site_rows,summarize_snapshot,pred_provider_string | S:快照要能重算逐字节相同；金标侧与预测侧的面都要记，跨面比较要显式标；ungraded 不进分母
+triage.py[TQ7L]: F:分诊档的校验与读写：人给分歧卡贴桶，三条硬约束防放水 | R:code:trajectory_pipeline/evaluation/calibration/buckets.py | A:validate_row,load_triage,add_rows,import_worksheet | S:同一 (golden_id, dimension) 只能有一个桶；默认 dry-run；工作表全填完才收
+triggers.py[TQ8L]: F:触发读数 T-1～T-4：先出读数，越线才值得开卡 | R:code:trajectory_pipeline/evaluation/calibration/snapshot.py,code:trajectory_pipeline/evaluation/calibration/judge_pairs.py | A:t1_disagreement_rate,t2_judge_human,t3_vague_rate,t4_distribution | S:测不成的判据要报测不成、不能改成能测；ungraded 不进分母；读数失败退 2
+urlconflict.py[TQ7L]: F:URL 级金标读数：同一 URL 在不同档位标签冲突与档间泄漏 | R:code:trajectory_pipeline/evaluation/calibration/snapshot.py | A:url_gold_conflicts,split_leakage,render_conflicts_markdown,parse_verdicts_markdown | S:切档按行不按 URL 会造成档间泄漏，必须显式读出；人填两列回读时表格转义不能破表
+verify.py[TQ8L]: F:内环验证器：两轮快照差分、五条判据与退出码 | R:code:trajectory_pipeline/evaluation/calibration/snapshot.py,code:trajectory_pipeline/evaluation/batch/report.py,code:trajectory_pipeline/evaluation/calibration/triage.py | A:diff_entries,index_entries,alias_of,_per_class | S:输入不可用退 2，改动不合格由 gate=reject 表达，两者不可混；配对键重复直接报错
+worklist.py[TQ7L]: F:首轮分诊 worklist：每张卡先贴机器能确认的事实与至多一条建议，人只确认或改 | R:code:trajectory_pipeline/evaluation/calibration/disagreement.py,code:trajectory_pipeline/evaluation/calibration/snapshot.py | A:build_worklist,build_worksheet,suggest,facts_of,check_rules | S:建议不是裁定——rules 只产 suggested_*，绝不产 bucket；重算要逐字节相同
+
+===/<repository>/trajectory_pipeline/evaluation/golden_ls/===
+__init__.py[IN8T]: F:冻结黄金集到 Label Studio 的上传与复核回路包入口（方案 22） | R:code:trajectory_pipeline/evaluation/golden_ls/cli.py | A:上传与复核回路 | S:与 ls_bridge 分开：前者面向冻结黄金集、后者面向 scout 候选，两条口径不可混用
+__main__.py[IN7T]: F:python -m trajectory_pipeline.evaluation.golden_ls 的入口 | R:code:trajectory_pipeline/evaluation/golden_ls/cli.py | A:main | S:只做入口转发，不含逻辑
+cli.py[IN8L]: F:golden_ls 命令面：按冻结版本建/续 LS 项目、上传、回流与状态 | R:code:trajectory_pipeline/evaluation/golden_ls/projects.py,code:trajectory_pipeline/evaluation/golden_ls/exporter.py | A:_cmd_upload,_load_version,_ledger_path | S:推送目标由版本台账决定，不按标题猜；操作失败要留可见回执
+dataset.py[IN7S]: F:读冻结档：manifest、三档行与版本列表，只读 | R:code:trajectory_pipeline/evaluation/golden/splits.py | A:golden_root,version_dir,read_manifest,load_rows,frozen_versions | S:冻结档是真源区，本模块一个字都不写
+diff.py[IN7M]: F:相对上一版的变更标记：内容键比对与变更/新增标记 | R:code:trajectory_pipeline/evaluation/golden_ls/dataset.py | A:mark_changes,content_key,filter_changed,summarize_markers | S:只标变更不判断好坏；站点级与轨迹级内容键不同，不能混用
+exporter.py[IN8L]: F:冻结黄金行渲染成 LS task.data：站点级九区块、轨迹级十区块 | R:code:trajectory_pipeline/evaluation/golden_ls/label_config.py | A:render_site_block,render_gold_block,render_version_block | S:区块顺序与 label_config 的字段必须一一对应；机器签名字段要显式区分，别和人工结论混在一个字段
+label_config.py[IN7M]: F:渲染黄金集复核用的 label_config 并给出指纹 | R:code:trajectory_pipeline/evaluation/golden_ls/exporter.py | A:render_label_config,label_config_sha,label_config_matches | S:渲染而不是静态 XML——配置随版本与计划变化；指纹用于判断 LS 上的配置是否已漂
+projects.py[IN7M]: F:版本到 LS 项目的本地台账与项目标题生成 | R:code:trajectory_pipeline/evaluation/golden_ls/cli.py | A:GoldenProject,GoldenProjectIndex,project_title,pending_versions | S:台账是本地真源，LS 侧项目按标题找只作校验；版本与项目一一对应，不允许多版共用一个项目
+reflow.py[IN8L]: F:LS 上的人工裁定回流进金标：分类、校验与落盘 | R:code:trajectory_pipeline/evaluation/golden_ls/verdicts.py | A:classify,build_worksheet,validate,ReflowError | S:回流是单独一步、不与上传混做；机器标签与人工结论分列，不得互相覆盖
+report.py[IN7L]: F:推送计划的读数视图：推之前必须对得上的五个数 | R:code:trajectory_pipeline/evaluation/golden_ls/dataset.py | A:plan_report,split_counts,strict_agreement,d10_agreement,coverage | S:推送前先对计数，对不上就不推；读数口径与校准回路一致，不另立一套
+scope.py[IN7T]: F:标注单元粒度的唯一真源：站点级与轨迹级 | R:code:trajectory_pipeline/evaluation/golden_ls/exporter.py | A:标注单元粒度 | S:owner 裁定 ④ 的粒度定义只在这里，别处只读；换粒度等于换评估口径
+verdicts.py[IN7M]: F:把 LS 上的人工裁定导出，两套署名分列 | R:code:trajectory_pipeline/evaluation/golden_ls/reflow.py | A:parse_export,summarize,dump_jsonl | S:两套署名分列（裁定④），不得合并成一个作者字段；同一任务多条标注取最新
+
+===/<repository>/trajectory_pipeline/evaluation/ls_bridge/===
+__init__.py[IN7T]: F:Label Studio 双向通道包入口（决策 D6），现状是单向终点 | R:code:trajectory_pipeline/evaluation/ls_bridge/cli.py | A:双向评估节点 | S:双向化要处理存量已踩过的坑，不能只加一个回流接口就当双向
+__main__.py[IN6T]: F:python -m trajectory_pipeline.evaluation.ls_bridge 入口 | R:code:trajectory_pipeline/evaluation/ls_bridge/cli.py | A:main | S:只做入口转发
+cli.py[IN7M]: F:ls_bridge 命令面：scout 候选到 LS 的推送、状态、刷新与清空 | R:code:trajectory_pipeline/evaluation/ls_bridge/project_manager.py,code:trajectory_pipeline/evaluation/ls_bridge/exporter.py | A:main,_cmd_upload,_cmd_status | S:推送前必须过凭据扫描 fail-closed；项目按标题复用，不新建重复项目
+client.py[IN8L]: F:Label Studio REST API 的最小包装：鉴权、任务与标注读写 | R:code:trajectory_pipeline/evaluation/ls_bridge/errors.py | A:LabelStudioClient,build_client,describe_api_key | S:JWT 到期要能判出来；API key 永不进日志与异常文案
+errors.py[IN6T]: F:LS 通道的统一异常族与凭据脱敏 | R:code:trajectory_pipeline/evaluation/ls_bridge/client.py | A:redact,LabelStudioError,CredentialLeakDetected | S:所有对外文案必须过 redact；凭据泄露要抛专门异常而不是普通错误
+exporter.py[IN7L]: F:scout 候选转成 LS task 与 prediction，含四维评分卡文本 | R:code:trajectory_pipeline/evaluation/ls_bridge/scorecard.py,code:trajectory_pipeline/evaluation/scout/aggregate.py | A:read_scout_records,render_messages_text,_derive_trajectory_bucket | S:重写自 v1 的 C3 视图契约，字段形状要对齐现行 scout 产物；机器标签与人工结论分列
+project_manager.py[IN7M]: F:LS 项目的创建、复用、配置校验与清空 | R:code:trajectory_pipeline/evaluation/ls_bridge/client.py | A:get_or_create_project,validate_label_config,sync_label_config,purge_tasks | S:配置不一致时要显式报错而不是就地覆盖；清空不可逆，必须留回执
+push_index.py[IN7M]: F:LS 端已推 task 的本地台账，按 sample_id 去重 | R:code:trajectory_pipeline/evaluation/ls_bridge/client.py | A:PushIndex,PushRecord | S:主键语义要稳定，否则重复推送；台账加锁，别两个进程同写
+refresh.py[IN7M]: F:把 LS 上已存在的轨迹卡就地刷新到当前产物 | R:code:trajectory_pipeline/evaluation/ls_bridge/push_index.py | A:plan_refresh,apply_refresh,diff_fields | S:先出计划再应用；台账按 sample_id 去重，刷新要按同一键找卡，不按标题猜
+scan.py[IS8T]: F:R11 凭据扫描：推送前 fail-closed 拒推 | R:code:trajectory_pipeline/evaluation/ls_bridge/exporter.py | A:scan_for_credentials,scan_views,ScanHit | S:命中即拒推，不降级；扫描覆盖视图全文而不只是可见字段
+scorecard.py[IN6M]: F:scorecard.v2 四维评分卡与风险提示文本 | R:code:trajectory_pipeline/evaluation/scout/aggregate.py | A:build_scorecard,derive_overall,render_scorecard_text,build_risk_hints | S:v2 从 v1 六维收敛为四维，别把 v1 维度混进来；评分卡是展示，不是判分本体
+settings.py[IC6S]: F:LS 通道的环境变量配置（v2 弃 YAML）与健康检查参数 | R:code:trajectory_pipeline/evaluation/ls_bridge/client.py | A:LSSettings,load_settings,UploadSettings | S:配置缺失抛 SettingsError，不静默用默认 URL；凭据只从环境读
+
+===/<repository>/trajectory_pipeline/evaluation/scorers/===
+__init__.py[TQ9T]: F:评分器包入口：代码断言层 + LLM 裁判层 + rubric 定义 | R:code:trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md | A:代码层做护栏 | S:分工铁律——能代码判的不交给 LLM；rubric 是判分本体，代码只是执行
+code_scorer.py[TQ8L]: F:D-2 观察-动作一致性的代码筛加 LLM 判语义，样本级 | R:code:trajectory_pipeline/executor/actions.py,code:trajectory_pipeline/evaluation/observation_match.py | A:D2Screen,D2Verdict,screen | S:rubric v1.4 改过判据（由引用观察改为一致性），别按旧版口径读分；筛过的步才送 LLM
+d10_scorer.py[TQ9L]: F:D-10 结论正确性的 LLM 裁判评分器，样本级 ★ | R:code:trajectory_pipeline/evaluation/judge_backend.py,code:trajectory_pipeline/evaluation/scorers/rubric_version.py | A:score_d10,D10Verdict,D10Case | S:不是一个裁判判五档：按要素分判再合成；观察不可用时报测不成而不是判错
+d3_scorer.py[TQ8L]: F:D-3 播放站识别正确性的 LLM 裁判评分器 | R:code:trajectory_pipeline/evaluation/judge_backend.py | A:score_d3,D3Verdict | S:观察不足时 answer=None，不猜；截断分支要显式标注
+d4_scorer.py[TQ8L]: F:D-4 播放组件验证正确性的代码断言评分器 | R:code:trajectory_pipeline/executor/degraded.py | A:EvidenceCheck,D4Verdict | S:缺件与未定要分开记；读不到证据不等于没有播放组件
+d5_scorer.py[TQ9L]: F:D-5 记录/排除决策正确性的纯代码评分器，样本级一票否决 ★ | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/perception/questions.py | A:D5Verdict,TreeCheck | S:纯代码层、不经 LLM；用问题与分支的映射核决策树，缺映射按缺判归因而非判错；量 D-5 必须走渲染后的观察
+d6_scorer.py[TQ8M]: F:D-6 记录字段完整性的代码断言评分器 | R:code:trajectory_pipeline/executor/archive.py | A:D6Verdict,FieldCheck | S:字段缺失按 P1 口径判，不用默认值补齐后再判
+d9_scorer.py[TQ8L]: F:D-9 思考真实性的 LLM 裁判评分器（复检层） | R:code:trajectory_pipeline/rationale/gates.py,code:trajectory_pipeline/evaluation/judge_backend.py | A:score_d9,D9Verdict | S:复检层不重复闸门的三查，只看真实性与后见之明；闸门标记缺失时报测不成
+rubric_changelog.py[TQ8L]: F:rubric 变更记录的机器可读契约：条款词表覆盖与可证伪性检查 | R:code:trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md,code:trajectory_pipeline/evaluation/scorers/rubric_version.py | A:parse_entries,known_clauses,clause_vocabulary_covers_dims,is_falsifiable | S:变更记录是契约不是日志——不可证伪的条款不得入库；条款词表必须覆盖全部维度
+rubric_version.py[TQ9L]: F:rubric 版本与评估器指纹：D10 与软维度数字的尺子编号 | R:code:trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md | A:documented_rubric_version,evaluator_version,scorer_fingerprint,clause_of | S:分数离开尺子编号就没有意义，跨版本比较前先比指纹；指纹由源码与文档共同派生
+thresholds.py[TQ8M]: F:阈值唯一真源与口径（owner 裁定 D-C6：阈值调整不算 rubric 级变更） | R:code:trajectory_pipeline/evaluation/scorers/rubric_version.py | A:value,status,basis,scope,where | S:阈值只能从这里取，别处硬编码；调整要在台账留痕，不等于改了 rubric 版本
+在线视频场景rubric.md[TS9L]: F:唯一判分标准本体：每维度一张规格卡 v1.4，含文档治理字段与变更记录 | R:code:trajectory_pipeline/evaluation/scorers/rubric_version.py,code:AGENTS.md | A:v1.4,变更记录 | S:判分以本文件为准、代码只是执行；v1.4 把 D-2 判据从引用观察改为一致性，旧版口径不得再用
+
+===/<repository>/trajectory_pipeline/evaluation/scout/===
+__init__.py[TQ8T]: F:scout 包入口：在 P2 与黄金集之间加一道 rubric 评分门禁 | R:code:trajectory_pipeline/evaluation/scout/cli.py | A:评分门禁 | S:门禁在 P2 之后、黄金集之前，位置上不能挪
+aggregate.py[TQ7L]: F:scout 三件套按 per-Run 聚合成 trajectory_candidates.jsonl | R:code:trajectory_pipeline/evaluation/scout/types.py,code:trajectory_pipeline/evaluation/scout/policy.py | A:aggregate_to_trajectory,group_units_by_trajectory,aggregate_from_buckets | S:聚合按 Run 不按单元：per-unit 视图不等于整条轨迹；聚合状态取最差单元而不是平均
+cli.py[TQ7M]: F:scout 子命令：聚合与产物体检 | R:code:trajectory_pipeline/evaluation/scout/io.py,code:trajectory_pipeline/evaluation/scout/verify.py | A:main,_cmd_aggregate,_cmd_verify | S:dry-run 默认不落盘；读写路径都从 scouting 产物约定取
+fail_closed.py[TQ6T]: F:fail-closed 白名单镜像（scout 侧） | R:code:trajectory_pipeline/evaluation/_fail_closed_notes.py | A:is_fail_closed_note | S:与 _fail_closed_notes 同源，两个镜像不同步会让弃权被算成判错
+io.py[TQ7L]: F:scout 的 IO 层：读 P2 样本、逐单元评分、写批次产物 | R:code:trajectory_pipeline/evaluation/scout/aggregate.py,code:trajectory_pipeline/evaluation/scout/types.py | A:run_scout,list_p2_samples,_score_one,index_mediabrowse | S:每单元一个评分记录，失败要记 cause 与状态；读产物不要改 P2
+policy.py[TQ7T]: F:scout 三态分流的纯函数与标签映射 | R:code:trajectory_pipeline/evaluation/scout/types.py | A:classify,tags_for | S:三态（过/不过/测不成）不可压成二态；标签只由这里产出
+types.py[TQ6S]: F:scout 的纯类型声明：维度分、单元记录、聚合日志与轨迹记录 | R:code:trajectory_pipeline/evaluation/scout/io.py | A:DimensionScore,ScoutRecord,AggregationLogEntry,TrajectoryRecord | S:只放类型不放逻辑；字段形状即产物契约
+verify.py[TQ7L]: F:scout 轨迹产物体检：计数、单元结局与任务视图一致性 | R:code:trajectory_pipeline/evaluation/scout/io.py,code:trajectory_pipeline/evaluation/scout/aggregate.py | A:verify_from_dir,format_report,VerifyIssue | S:只查机械一致性，不判断结论对不对
+
+===/<repository>/trajectory_pipeline/evaluation/ls_bridge/label_configs/===
+trajectory_review_v2.xml[IC6T]: F:轨迹复核的 LS 标注界面配置 v2，含隐藏锚点与机器标签展示 | R:code:trajectory_pipeline/evaluation/ls_bridge/project_manager.py | A:View,Header | S:隐藏锚点是照 v1 实测教训逐条保留的，删掉会让回读对不上
+
+===/<repository>/trajectory_pipeline/research/ab_baseline/===
+plan-ab.json[FW5L]: F:A/B 双跑实验的执行计划：report 加 instances，供两个执行层各跑一遍同一批任务 | R:code:trajectory_pipeline/executor/plan.py,code:trajectory_pipeline/executor/dual_run.py | A:report,instances | S:是实验产物不是生产计划，跑完留档即可；plan 由 gen 生成不手改，否则 A/B 的可比性就断了
+plan-camoufox-prod1-rest-b.json[FW4S]: F:camoufox prod1 批次的后半段补跑计划，带 batch_id | R:code:trajectory_pipeline/executor/plan.py | A:batch_id,report,instances | S:batch_id 决定这批存档的批次身份，补跑时不可重用上一段的 id，否则两批混账
+plan-camoufox-prod1-rest.json[FW4L]: F:camoufox prod1 批次的剩余部分执行计划，带 batch_id | R:code:trajectory_pipeline/executor/plan.py | A:batch_id,report,instances | S:与 plan-camoufox-prod1.json 是同批的拆分，混跑会重复消耗同一批任务
+plan-camoufox-prod1.json[FW5L]: F:camoufox prod1 首轮执行计划：report 与 instances | R:code:trajectory_pipeline/executor/plan.py,code:trajectory_pipeline/executor/orchestrator.py | A:report,instances | S:实验存档，不参与现行门禁；用它复现数据时 driver 必须对得上，口径换代结果不可比
+
+===/<repository>/trajectory_pipeline/research/recollect/===
+apply_code_writeback.py[XQ5S]: F:把重采 outcomes.jsonl 的新判定写回 candidates.jsonl 的 code 字段（v12 → v13） | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:load,new_code,main | S:只改 code 字段不动人工标签；写回前要确认版本号，错版会把上一轮的结论盖掉
+bili_body.json[ZA4T]: F:一次 B 站正文采集的样本快照：body_text、page_title 与 url | R:code:trajectory_pipeline/executor/dom.py | A:body_text,page_title,url | S:单条现场留证，不是语料；正文里可能含页面噪声，判读前按去噪口径处理
+compare_hardfail_rerun.py[XQ5M]: F:对照硬故障重跑的新旧两批：之前的采集侧硬故障现在有没有变成真结论 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/archive.py | A:_pair,main,hard_kind | S:配对用标题与 host 两个标识；复核档优先于原档（与 select_archives 同口径），否则会把旧结论当新读数
+manifest.json[ZA5M]: F:重采清单：27 个任务的 task_id、旧 run、标题、检索词与待访 URL | R:code:trajectory_pipeline/research/recollect/plan_from_corpus.py | A:task_id,old_run_id,urls | S:清单是重采的输入事实，不手改；改条目等于改实验覆盖
+measure.py[XQ5S]: F:重采后追溯测量：直采 outcomes 按 (task_id, url) 回填并重算 D-10 投影 | R:code:trajectory_pipeline/evaluation/golden/alignment.py,code:trajectory_pipeline/evaluation/golden/builder.py | A:load_rows,main | S:等价类判定必须与 builder.cmd_agreement 完全一致，本脚本自带一套就会与报表分叉
+outcomes.jsonl[ZA5T]: F:URL 直采的 53 条访问级判定：branch、question、evidence 与 source | R:code:trajectory_pipeline/research/recollect/visit.py,code:trajectory_pipeline/executor/branches.py | A:task_id,url,branch,question,evidence | S:来源是直采探针，不等同于搜索链产物；并回黄金集前必须核来源字段
+outcomes_a6.jsonl[ZA4T]: F:A6 轮次的 6 条直采判定小样 | R:code:trajectory_pipeline/research/recollect/outcomes.jsonl | A:task_id,url,branch | S:小样只用于对齐口径，别当全量结论
+outcomes_a6_v2.jsonl[ZA4T]: F:A6 轮次修正后的 6 条直采判定（v2） | R:code:trajectory_pipeline/research/recollect/outcomes_a6.jsonl | A:task_id,url,branch | S:v2 覆盖 v1 的口径，引用时只认 v2
+outcomes_merged.jsonl[ZA5T]: F:直采结果与既有判定的合并集（53 行），带 branch_label 与 fallback_used | R:code:trajectory_pipeline/research/recollect/outcomes.jsonl | A:task_id,url,branch,branch_label | S:合并按 (task_id, url) 键，同键冲突要先裁决再合并；fallback_used 标记哪条走了兜底
+outcomes_merged_v2.jsonl[ZA5T]: F:合并集的第二版（53 行），口径修正后的重算结果 | R:code:trajectory_pipeline/research/recollect/outcomes_merged.jsonl | A:task_id,url,branch,branch_label | S:v2 取代 v1 作为引用源；两版行数相同但内容不同，比数时要看版本
+plan_from_corpus.py[XQ5M]: F:从存量语料反推重跑计划：哪些任务必须重跑，并生成可执行计划文件 | R:code:trajectory_pipeline/executor/plan.py,code:trajectory_pipeline/taskgen/skeleton.py | A:main,_instance_of,_reject_reason,_pick_instance | S:不用 cli gen 重新采样——重跑要复现原表述；骨架名单从生产真源读，不手抄；persona 渲染与否要判
+plan_hardfail_rerun.py[XQ5M]: F:从批次存档反推硬故障重跑计划：按 B1/B2/B4a/B4b 族识出采集侧硬故障 | R:code:trajectory_pipeline/executor/archive.py,code:trajectory_pipeline/executor/branches.py | A:hard_kind,main | S:只扫原档不扫复核档，否则人工复核过的记录会被重复重跑；批次身份写死，换批要改
+visit.py[XQ5S]: F:URL 直采：绕过搜索漂移，用主链 visit_site 直访黄金行 URL | R:code:trajectory_pipeline/executor/steps/visit.py,code:trajectory_pipeline/perception/factory.py,code:trajectory_pipeline/executor/browser/obscura_driver.py | A:load_targets,main | S:与 cli run 的差别只有候选来源一处，感知链一行没改——改了就不再是同口径重采
+
+===/<repository>/trajectory_pipeline/research/recollect/rounds/===
+inc42_backup.jsonl[ZA4T]: F:INC42 轮次改动前的 75 行判定备份 | R:code:trajectory_pipeline/research/recollect/outcomes_merged_v2.jsonl | A:task_id,url,branch | S:备份只用于回滚，不是现行口径；别拿它算读数
+inc43_backup.jsonl[ZA4T]: F:INC43 轮次改动前的 75 行判定备份 | R:code:trajectory_pipeline/research/recollect/rounds/inc43_current.jsonl | A:task_id,url,branch | S:与 inc43_current 成对，回滚要两版一起看；备份不进报表
+inc43_current.jsonl[ZA4T]: F:INC43 轮次的现行 75 行判定 | R:code:trajectory_pipeline/research/recollect/rounds/inc43_backup.jsonl | A:task_id,url,branch | S:是轮次快照不是最终口径，下游引用前先确认是否已被更晚轮次取代
+inc44_falsified.jsonl[ZA4T]: F:INC44 轮次被证伪的 75 行判定留档 | R:code:trajectory_pipeline/research/recollect/rounds/inc43_current.jsonl | A:task_id,url,branch | S:已证伪的记录只作反例留档，不得再作为判定来源
+inc45_backup_pre_visit.jsonl[ZA4T]: F:INC45 直采前的 41 行状态备份 | R:code:trajectory_pipeline/research/recollect/visit.py | A:task_id,url,branch | S:41 行与后续 53 行不同是覆盖差异不是丢失，比数前先看行数来源
+inc45_failed_sandbox_blocked.jsonl[ZA4T]: F:INC45 直采失败的 53 行留档（沙箱被拦） | R:code:trajectory_pipeline/research/recollect/visit.py | A:task_id,url,branch | S:失败批留作取证，不能当判定；blocked 属于采集侧账不是站点结论
+
+===/<repository>/trajectory_pipeline/research/retest/===
+inc37_retest_input.jsonl[XQ4T]: F:12 条 D-9 retest 锚点的首轮判定输入：标签、复核人、时间与间隔天数 | R:code:trajectory_pipeline/research/retest/inc40_prep_retest_worksheet.py | A:golden_id,round,label,interval_days | S:interval_days 是重测间隔的事实记录，缩短间隔要先有 owner 拍板
+inc40_prep_retest_worksheet.py[XQ5T]: F:导出 12 条 D-9 retest 锚点对应的 (observation, rationale) 数据对，生成人工核实工作单 | R:code:trajectory_pipeline/research/retest/inc37_retest_input.jsonl | A:main | S:映射链是 golden url → outcome.site_url，链断了宁可不出行也不猜
+inc40_retest_worksheet_data.jsonl[ZA4T]: F:15 行 retest 工作单数据：golden_id、kind、step、url 与首轮标签 | R:code:trajectory_pipeline/research/retest/inc40_prep_retest_worksheet.py | A:golden_id,kind,step | S:首轮标签只作对照，重判时要盲打不能先看它
+inc41_dump_anchors.py[XQ4T]: F:导出 12 条 retest 锚点的判据面（outcome 证据与 visit 摘要）供盲打重判 | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:main | S:刻意不输出首轮标签，保持盲态——加了字段就破坏重测
+inc41_dump_two.py[XQ4T]: F:补齐 E023 与 E001 两个锚点的 round=2 判据面 | R:code:trajectory_pipeline/research/retest/inc41_dump_anchors.py | A:main | S:补漏脚本，只对缺失锚点生效；不要扩成通用导出器
+inc41_judge_retest.jsonl[ZA4T]: F:29 行 D-9 judge 提前重测读数：verdict、score、gate_status 与理由 | R:code:trajectory_pipeline/research/retest/inc41_judge_retest.py | A:golden_id,round,verdict,score | S:round=2 的判定者是 agent 不是人，引用时要连带署名，别混成人工重测
+inc41_judge_retest.py[XQ5T]: F:INC41 D-9 judge 提前重测：对 15 对观察与 rationale 跑真闸门并记录判定 | R:code:trajectory_pipeline/rationale/gates.py,code:trajectory_pipeline/evaluation/scorers/d9_scorer.py,code:trajectory_pipeline/llm/client.py | A:main | S:真跑三查闸门并记录真实状态，不许伪造通过；提前重测是 owner 解除 14 天间隔的特殊授权
+inc41_write_retest.py[XQ5T]: F:写 round=2 输入并执行 annotate 与 consistency，诚实记录判定者身份 | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:main,ROWS | S:r2 判定者是 agent，必须写进记录，不伪造成 test-retest 的人工判定
+inc41_ws_compact.py[XQ4T]: F:把工作表 15 对压成紧凑视图：rationale 全文加观察关键面 | R:code:trajectory_pipeline/research/retest/inc40_retest_worksheet_data.jsonl | A:main | S:紧凑视图只为人读判据，不是落盘格式；删字段前先确认没有判据依赖
+inc42_analyze_retest.py[XQ4T]: F:分析修复后的 judge 重测：覆盖率、A/B 稳定性与 undetermined 原因 | R:code:trajectory_pipeline/research/retest/inc41_judge_retest.jsonl | A:main | S:undetermined 要单列原因，不能并进不稳定率里糊过去
+inc42_classify_shortfall.py[XQ4T]: F:分类 15 对工作表的 shortfall 原因，供定向修复 | R:code:trajectory_pipeline/evaluation/scorers/d9_scorer.py | A:main | S:分类口径跟 d9_scorer 的 shortfall 判据一致，自造一套会与评分分叉
+
+===/<repository>/trajectory_pipeline/research/smoke/===
+_test_short.mp4[ZQ3L]: F:端到端冒烟用的短视频夹具，供 ffprobe 与媒体探针识别 | R:code:trajectory_pipeline/executor/probe/ffprobe.py | A:测试媒体 | S:只是测试夹具，不含业务数据；别把它当真实媒体样本参与判分
+scout_e2e_smoke.py[XQ5L]: F:Scout 端到端冒烟：把 scout→from-scout→annotate→freeze→agreement 串起来在真实数据上跑 | R:code:trajectory_pipeline/evaluation/scout/io.py,code:trajectory_pipeline/evaluation/calibration/gate.py | A:main | S:目的是让 rubric 门禁链路真的执行，不是验数据质量；跑完要在临时根上清理，别污染生产冻结档
+
+===/<repository>/trajectory_pipeline/research/probes/===
+_check_tool_catalog.py[XQ4T]: F:不经 pytest runner 手工跑一遍 toolcatalog 契约测试的断言 | R:code:trajectory_pipeline/toolcatalog/__init__.py | A:断言 | S:pytest 被环境拒绝时的兜底，验的是断言本身不是测试框架；结果不能替代门禁
+batch_rates_prefix.json[ZA4T]: F:修复前批次的判据①拦截率与判据② body_text 读数表 | R:code:trajectory_pipeline/research/probes/probe_batch_rates.py | A:label,path | S:读数是当时存档算的，站点会漂移；跨批次比较前先确认口径与批次身份
+batch_rates_two_generations.json[ZA4T]: F:修复前与修复后两代批次的拦截率对照读数 | R:code:trajectory_pipeline/research/probes/batch_rates_prefix.json | A:label,path | S:两代批次时间不同，站点状态本身也在变，差异不能全归给修复
+bili_ep313572.json[ZA4T]: F:B 站 ep313572 的单页现场读数：正文、标题与采集时间 | R:code:trajectory_pipeline/executor/dom.py | A:url,collected_at,note | S:读数晚于存档采集日，页面可能已漂移；引用要带上 collected_at
+calib_rows14_32.json[ZA4L]: F:校准档 14–32 行的现场面读数：逐行页面状态快照 | R:code:trajectory_pipeline/evaluation/calibration/snapshot.py | A:collected_at,rows | S:现场读数与冻结档采集日不同，只作漂移参考；不得据此改金标
+camofox_attribution_probe.py[XQ5S]: F:现场取证：失败落在建页还是导航路由，用来定归属判据 | R:code:trajectory_pipeline/executor/browser/camofox_driver.py | A:_classify,main | S:归属判据必须来自实测路由，不看错误文案语义；现场脚本不联网跑不出结论
+camofox_collection_account.py[XQ5M]: F:采集侧账读数：从 P1 存档与黄金集离线算出哪些差异该记在采集侧 | R:code:trajectory_pipeline/evaluation/calibration/disagreement.py | A:_account_for_archive,main | S:离线读取，不重跑采集；采集侧账与分歧卡必须分账，否则会算进评分器头上
+camofox_nav_failure_codes.json[ZA5T]: F:camofox 面导航失败的实测错误原文读数集 | R:code:trajectory_pipeline/research/probes/camofox_nav_failure_codes.py | A:说明,results | S:其中「连接被重置」来自第 5 轮存档而非本次实测；引用前看清每条来源
+camofox_nav_failure_codes.py[XQ6S]: F:现场取证：取 camofox 面导航失败的原始错误原文，供机器码判据建在实测上 | R:code:trajectory_pipeline/executor/browser/nav_failure.py,code:trajectory_pipeline/executor/browser/camofox_driver.py | A:_try_navigate,main | S:要等满导航预算（约 30–35 秒）才触发失败，别用短超时结论冒充；判据只认机器码
+camofox_nav_probe.py[XQ5S]: F:现场取证：搜索页「读到一半」（nav_unsettled）的成因 | R:code:trajectory_pipeline/executor/degraded.py | A:_probe,main | S:nav_unsettled 是采集降级标记不是站点结论，别混进分支判定
+camofox_q23_uh_recheck.json[ZA5L]: F:Q-23 现场取证：池里存量 unreachable_hard 逐条重开的完整读数 | R:code:trajectory_pipeline/research/probes/camofox_q23_uh_recheck.py | A:what,when,driver | S:重开结论按机器码定案，打不开不等于站点不可达；引用要区分「第一轮未打开」与「已定案」
+camofox_q23_uh_recheck.py[XQ6M]: F:Q-23 现场取证：把池里存量的 unreachable_hard 逐条重开并给判定 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/archive.py | A:_attempt,_verdict,_run,main | S:重开是取证不是重判——结论要用仓库自己的机械判据，不能凭「这次打开了」就改分支
+camofox_q23_uh_settle.json[ZA5L]: F:Q-23 补测：给第一轮没打开的 URL 统一追加尝试后的读数 | R:code:trajectory_pipeline/research/probes/camofox_q23_uh_settle.py | A:what,when | S:补测是为了让每条取证量一致，否则判据不统一；两轮数据合看才有意义
+camofox_q23_uh_settle.py[XQ5S]: F:Q-23 补测：对机器码没定论的 URL 追加尝试 | R:code:trajectory_pipeline/research/probes/camofox_q23_uh_recheck.py | A:_attempt,main | S:29 条里 17 条第一轮就打开已定案，补测只针对剩下的；混着算会重复计入
+camofox_r5_step6_archive_vs_live.json[ZA5M]: F:停点第 ⑥ 步「人判存量 4 条 agent 负样本」的存档与现场对读证据 | R:code:trajectory_pipeline/research/probes/m30_live_check.py | A:what,how | S:判据一律用仓库自己的 traje 口径，不另立；存档与现场并排看，单看一侧不算证据
+camofox_r5_step6_archive_vs_live.py[XQ5S]: F:生成存档正文与现场采集的对读证据 | R:code:trajectory_pipeline/research/probes/m30_live_check.py | A:walk,main | S:对读要同一 URL 同一判据；存档采于不同日期，页面漂移要写进读数
+camofox_r5_step6_live_check.json[ZA5L]: F:第 ⑥ 步 4 条目标的现场重采读数 | R:code:trajectory_pipeline/research/probes/camofox_r5_step6_live_check_targets.txt | A:driver,targets | S:现场读数有采集时点，隔天复跑可能不同；别当永久事实
+camofox_r5_step6_live_check_targets.txt[ZA3T]: F:第 ⑥ 步现场重采的 4 个目标 URL | R:code:trajectory_pipeline/research/probes/camofox_r5_step6_live_check.json | A:targets | S:目标清单固定才可复跑；改清单等于换实验
+camofox_r5_uh_recheck_r1.json[ZA4L]: F:第 5 轮 unreachable_hard 复查第一轮读数 | R:code:trajectory_pipeline/research/probes/camofox_r5_uh_recheck_targets.txt | A:driver,targets | S:r1/r2/r3 是同一批复跑，按轮次读不要混算
+camofox_r5_uh_recheck_r2.json[ZA3T]: F:第 5 轮复查第二轮读数（目标少） | R:code:trajectory_pipeline/research/probes/camofox_r5_uh_recheck_r1.json | A:driver,targets | S:轮次目标数不同，别把轮次差算成命中率变化
+camofox_r5_uh_recheck_r3.json[ZA3T]: F:第 5 轮复查第三轮读数 | R:code:trajectory_pipeline/research/probes/camofox_r5_uh_recheck_r1.json | A:driver,targets | S:同 r2，轮次是重复取证不是新实验
+camofox_r5_uh_recheck_targets.txt[ZA3T]: F:第 5 轮复查的目标 URL 清单 | R:code:trajectory_pipeline/research/probes/camofox_r5_uh_recheck_r1.json | A:targets | S:清单含搜索引擎中转链接，与落地 URL 不是同一个键
+camofox_route_attribution_scan.py[XQ5M]: F:离线扫 P1 存档，机械核方案 21 §R5 的验收标准 | R:code:trajectory_pipeline/executor/archive.py,code:trajectory_pipeline/executor/degraded.py | A:check_archive,main | S:只读存档不重跑；验收标准变了对齐结论就变，别把旧读数当现行
+camofox_route_split_probe.py[XQ5S]: F:现场取证：上游建页与导航两个路由的失败形状能否分开 | R:code:trajectory_pipeline/executor/browser/camofox_session.py | A:_shape,main | S:形状取自实测返回体，不按文档猜；两种失败必须能分别识别，否则归因只能二选一
+camofox_split_nav_probe.py[XQ4T]: F:现场取证：拆开建页与导航之后导航还能不能正常跑 | R:code:trajectory_pipeline/executor/browser/camofox_driver.py | A:main | S:拆分后回归探针，改动建页路径后必须重跑
+camofox_tab_recovery_probe.py[XQ4S]: F:现场取证：上游销毁当前页后驱动能不能自愈 | R:code:trajectory_pipeline/executor/browser/camofox_session.py | A:_probe,main | S:自愈失败的样本要留原文；这决定了换页逻辑的边界
+cf_access_boundary.json[ZA5L]: F:Cloudflare 挑战页那批行的现场重开读数 | R:code:trajectory_pipeline/research/probes/cf_access_boundary.py | A:driver,headless | S:读数用来区分站点问题与采集面问题；单次打不开不能直接归因
+cf_access_boundary.py[XQ5M]: F:R0 现场取证：CF 挑战页的行现场再开一遍，判是站点问题还是采集面问题 | R:code:trajectory_pipeline/executor/gatekeeper.py,code:trajectory_pipeline/executor/browser/camofox_driver.py | A:_probe,_verdict_of,main | S:归因要区分反爬拦截与采集面失败；两者证据形态不同，别用同一条判据
+click_delivery.json[ZA4L]: F:点击投递实验读数：playwright/camoufox 环境下点击是否真正生效 | R:code:trajectory_pipeline/executor/browser/camofox_driver.py | A:env | S:环境版本写在文件里，换版本读数不可比
+click_distance.json[ZA4M]: F:点击距离实验读数：相邻点击位置对命中率的影响 | R:code:trajectory_pipeline/research/probes/click_delivery.json | A:env | S:实验产物，不是判据；结论要连环境版本一起引用
+click_latency.json[ZA4M]: F:点击延迟实验读数：不同等待下的命中情况 | R:code:trajectory_pipeline/research/probes/click_delivery.json | A:env | S:延迟读数受机器负载影响，别当固定常量
+click_occluded.json[ZA4S]: F:元素被遮挡时点击行为的实验读数 | R:code:trajectory_pipeline/research/probes/click_delivery.json | A:env | S:遮挡场景的失败形态与「元素不存在」不同，判据要分开
+click_occlusion_prefs.json[ZA4S]: F:遮挡偏好实验读数 | R:code:trajectory_pipeline/research/probes/click_occluded.json | A:env | S:实验读数只说明当时环境的行为，不构成契约
+click_repeat.json[ZA4L]: F:重复点击实验读数：同一点连续点击的重复计数行为 | R:code:trajectory_pipeline/assembler/screen.py | A:env | S:重复点击的判定口径要看这份实测，别凭直觉设阈值
+cluster_c_landing_check.py[XQ5S]: F:簇 C 词表覆盖率核对：离线只读证伪名单，验 landing 页判据是否覆盖 | R:code:trajectory_pipeline/perception/rule_perceptor.py | A:looks_like_landing_page,main | S:INC44 教训 #1 的强制前置动作——动判据前先核覆盖率；只读不写生产代码
+compare_generations.py[XQ5S]: F:两代存档逐 URL 对照：同一件事两代跑出互相矛盾的结论 | R:code:trajectory_pipeline/executor/archive.py | A:_collect,main | S:两批跑的是同一份计划，差异才可归因；世代不同不能混成一池
+corpus_inventory.py[XQ4S]: F:语料清单只读摘要：把 output/pipeline 的 P1 存档按 task 汇总 | R:code:trajectory_pipeline/executor/archive.py | A:is_archive,main | S:只统计不判断；跑批前先看有哪些任务与面
+corpus_survey.py[XQ4M]: F:存量轨迹盘点：把盘上已跑出的数据按层摊开，标交付面与缺口 | R:code:trajectory_pipeline/executor/browser/access_surface.py | A:survey,main | S:层与面的归属按仓库口径折算；本脚本不下结论只摆事实
+failure_mode_profile.py[XQ4S]: F:量一个批次的失败模式画像：每条 outcome 的证据归到哪一族 | R:code:trajectory_pipeline/executor/branches.py | A:mode_of,main | S:归族按证据原文的机械判据，不按分支名反推
+generation_collision.json[ZA4S]: F:两代批次间的共享键碰撞读数：112 对重合 | R:code:trajectory_pipeline/research/probes/compare_generations.py | A:before,after,shared_pairs | S:碰撞会让人误把同一条样本当两条，并池前必须处理
+gold_candidate_drift.py[XQ4S]: F:量冻结金标候选集与负样本池之间的漂移：键对不上多少、哪些 | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:_cand_key,_pool_key,main | S:候选集与池的键口径必须分别取，混用会把漂移算成零
+gold_candidate_rekey.py[XQ5M]: F:量金标候选集重切要用的四组事实（离线只读） | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:_old_id,_new_id,main | S:重切会改 key，必须先量旧新映射面；只读不写冻结档
+gold_d2_judge.py[XQ5S]: F:D-2 观察-动作一致性金标判读的机械部分：先代码筛再交人判 | R:code:trajectory_pipeline/evaluation/scorers/code_scorer.py | A:judge_unit,main | S:机械部分只做能确定的事，语义结论留给人；别把筛结果当判分
+gold_dim_restore.py[XQ5M]: F:把软维度金标从派生副本收回真源 | R:code:trajectory_pipeline/evaluation/golden/dim_scores.py | A:build,main | S:真源与派生副本不能双写；回收前要核每条能否审计
+gold_facts.py[XQ5M]: F:软维度金标的事实底稿：把 91 条校准样本的判读所需事实从存档重算 | R:code:trajectory_pipeline/executor/archive.py | A:build,main | S:事实从存档重算而不是手抄，避免底稿与证据漂移
+gold_fill_soft_dims.py[XQ5L]: F:软维度金标 v8 填表脚本：91 样本 × 4 维 = 364 格的 gold_score 与说明 | R:code:trajectory_pipeline/evaluation/golden/dim_scores.py,code:trajectory_pipeline/evaluation/scorers/code_scorer.py | A:build,main | S:机器只能填机器能确认的格子，其余留空待人；填表不等于改判分口径
+gold_fill_soft_dims_regression.py[XQ5L]: F:软维度金标的回归集填表脚本 | R:code:trajectory_pipeline/research/probes/gold_fill_soft_dims.py | A:build,main | S:回归集与校准集分开填，混填会污染回归面
+gold_judge_facts.py[XQ5M]: F:软维度金标判读的紧凑事实表，供 91 条全量判读 | R:code:trajectory_pipeline/evaluation/scorers/code_scorer.py | A:main | S:紧凑表只保留判据需要的事实，删字段前确认没有判据依赖
+gold_note_o_c_correction.py[XQ4S]: F:改掉真源里一句写错的注记（O-c 仍待主人裁） | R:code:trajectory_pipeline/research/probes/gold_dim_restore.py | A:main | S:只改一句状态描述，不动判分；改真源要留痕方便回溯
+gold_peek.py[XQ4S]: F:软维度金标判读的现场查看器：把一条样本的存档现场摊成可读文本 | R:code:trajectory_pipeline/executor/archive.py | A:_peek,main | S:查看器只读；判读结论不由它产生
+gold_refresh_code_impact.py[XQ4S]: F:量「冻结时加 --refresh-code」会把 D10 读数改成什么（离线只读） | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:main | S:只算不改；读数差异要连同冻结参数一起引用
+gold_regression_branch_drift.py[XQ4S]: F:金标与今天盘上存档对比：冻结时点的机器结论漂了多少 | R:code:trajectory_pipeline/executor/branches.py | A:main | S:漂移只说明哪些金标可疑，不自动改金标
+gold_round2_status.py[XQ4S]: F:查 round=2 那 12 行：重测队列说 pending 但标注里有 round=2 标签的来源 | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:main | S:查来源不下结论；署名身份不同不能合并成一类
+gold_worksheet_dump.py[XQ5M]: F:软维度金标填表现场 dump：把一格判分要看的全部事实摆出来 | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:_dump_one,main | S:dump 只含判据所需事实，不夹结论；输出供人读
+golden_ls_r1_readback.json[ZA4L]: F:R1 试点推送的回读核验读数：项目、版本与回读结果 | R:code:trajectory_pipeline/research/probes/golden_ls_r1_readback.py | A:version,project_id | S:联网回读只证明「推上去了」，不证明内容对；内容要逐条核
+golden_ls_r1_readback.py[XQ5M]: F:R1 试点推送的回读核验：只读 LS 不推不删 | R:code:trajectory_pipeline/evaluation/golden_ls/verdicts.py | A:main | S:只读约束是红线——核验脚本不得顺手改远端
+h01_unresolved_rebucket.json[ZA4L]: F:H-01 重测读数：unresolved 里「机器本可以判出来」的条数与判读器 | R:code:trajectory_pipeline/research/probes/h01_unresolved_rebucket.py | A:what,judges | S:口径换代后旧比例不作数，引用必须带本轮判读器版本
+h01_unresolved_rebucket.py[XQ5S]: F:H-01 重测：unresolved 剩余桶里有多少是机器本可以判出来的 | R:code:trajectory_pipeline/perception/rule_perceptor.py | A:main | S:只对当前口径代的存档重测；跨代混算会把修复前的失败算到修复后头上
+inc43_ab_compare.py[XQ4S]: F:INC43 A/B：对比 INC42 时代直采与 INC43 修复后直采，隔离判定层收益 | R:code:trajectory_pipeline/research/recollect/outcomes.jsonl | A:load_outcomes,equiv,main | S:等价类判定要与 builder 同口径；两轮之间的差异才可归因给本轮修复
+inc43_probe_bodies.jsonl[ZA4T]: F:INC43 前研的 18 行失败簇正文读数（无 LLM） | R:code:trajectory_pipeline/research/probes/inc43_probe_body.py | A:task_id,url,body_len,degraded | S:只采正文不含判定；degraded 的行不能当「没有付费墙」的证据
+inc43_probe_body.py[XQ4T]: F:INC43 前研探针：直访失败簇 URL 只采 body_text，验「负分支漏付费墙」假设 | R:code:trajectory_pipeline/perception/rule_perceptor.py | A:main | S:无 LLM 只跑规则判据，用来分离「模型没看出来」与「规则没覆盖」
+inc44_ab_compare.py[XQ4T]: F:INC44 A/B：INC43 轮与 INC44 轮 75 对直采分支对比 + 簇 A 专项核对 | R:code:trajectory_pipeline/research/recollect/rounds/inc43_current.jsonl | A:load,main | S:两轮同一批 URL 才可比；簇 A 要单列，别摊进总命中率
+inc44_ab_golden_check.py[XQ4T]: F:INC44 A/B 变化行的金标核对：量化救济的净收益与净代价 | R:code:trajectory_pipeline/research/probes/inc44_ab_compare.py | A:main | S:净收益与净代价都要报，只报收益等于选择性放水
+inc44_check_t011.py[XQ4T]: F:查 T011 错误页的金标与它为何没进 A/B 对齐集 | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:main | S:查不进去的原因要写清，别把缺行当无差异
+inc44_unresolved_analysis.py[XQ4S]: F:INC44 前研：unresolved 簇构成分析，按站点/证据/降级状态归类 | R:code:trajectory_pipeline/research/recollect/outcomes.jsonl | A:main | S:归类的桶是封闭集，新增桶要先登记；降级状态与站点结论分开记
+inc45_find_mojibake.py[XQ4T]: F:簇 B 前研：找出 mojibake 那 3 行的 URL、证据与金标 | R:code:trajectory_pipeline/executor/dom.py | A:main | S:乱码只说明采集编码坏了，不等于站点没内容
+inc45_probe2_sohu.jsonl[ZA3T]: F:簇 B 二轮探针读数：搜狐乱码形态与 round-trip 恢复可行性 | R:code:trajectory_pipeline/research/probes/inc45_probe2_sohu.py | A:task_id,url | S:单行读数，恢复可行性要连探针结论一起看
+inc45_probe2_sohu.py[XQ4T]: F:簇 B 二轮探针：乱码形态、round-trip 恢复可行性以及 fetch 调试 | R:code:trajectory_pipeline/executor/dom.py | A:signals,main | S:恢复可行性判据要能复现，凭单次成功不算
+inc45_probe_sohu.jsonl[ZA3T]: F:簇 B 前研读数：tv.sohu.com 三行的浏览器端采集字段 | R:code:trajectory_pipeline/research/probes/inc45_probe_sohu.py | A:task_id,url | S:浏览器端与传输层的乱码要分开定位，混在一起改不对
+inc45_probe_sohu.py[XQ4S]: F:簇 B 前研探针：sohu mojibake 形态与恢复可行性三问 | R:code:trajectory_pipeline/executor/dom.py | A:strip_tags,signals,main | S:先定乱码发生在浏览器端还是传输层，再谈修复；两种成因修法不同
+inc46_E005_before.json[ZA4L]: F:INC46 前 E005 存档的完整快照留证 | R:code:trajectory_pipeline/executor/archive.py | A:schema_version,task_id,title | S:改动前留档用于对照，不得被新读数覆盖
+inc72_ladder_identity.json[ZA4M]: F:共享账本梯子恒等式核对的读数：两面各档能否自己对上 | R:code:trajectory_pipeline/executor/browser/element_basis.py | A:sides | S:两面 elements_total 不同义，只有共享口径能对；读数用来说明口径不是事实
+inc72_ladder_identity.py[XQ5M]: F:逐观察核对共享账本梯子各档的恒等式 | R:code:trajectory_pipeline/executor/browser/element_basis.py | A:load_observations,_check,main | S:恒等式不成立说明梯子口径有洞，先修口径再看跨面结论
+inc72_paired_compare.py[XQ5M]: F:按落地 URL 把双跑两面的 outcome 配成对再比分支 | R:code:trajectory_pipeline/executor/dual_run.py | A:norm_url,compare,main | S:配对键必须归一（去尾斜杠与 fragment）；配不上的行要单列，别摊进差异率
+inc73_action_replay.py[XQ5M]: F:动作重放探针：判据⑥动作可移植性的材料来源 | R:code:trajectory_pipeline/executor/actions.py | A:collect_actions,_replay_one,main | S:重放只验「这个动作在对面能不能定位」，不代表结论可移植
+inc73_field_check.py[XQ5M]: F:现场取证探针：把存档里的观察重采一遍，与存档读数并排摆放 | R:code:trajectory_pipeline/executor/archive.py | A:_archived,_probe,main | S:现场与存档并排看才有意义；页面漂移要写进读数
+inc73_field_check_iqiyi.json[ZA3T]: F:爱奇艺单页的现场重采读数 | R:code:trajectory_pipeline/research/probes/inc73_field_check.py | A:driver,server | S:单页现场读数有采集时点，隔日不可直接复用
+inc73_field_check_rest.json[ZA3S]: F:其余目标的现场重采读数 | R:code:trajectory_pipeline/research/probes/inc73_field_check.py | A:driver,server | S:与存档对照使用，单独读没有结论
+inc73_human_review.filled-original.json[ZA4L]: F:人判两条工作表的原始填写版（保留原始裁定，未合并） | R:code:trajectory_pipeline/research/probes/inc73_human_review.py | A:a_dirs | S:filled-original 是回滚用原件，别拿它当最终裁定；最终看 inc73_human_review.json
+inc73_human_review.json[ZA4L]: F:人判两条（负样本成因、动作可移植性）的裁定工作表 | R:code:trajectory_pipeline/research/probes/inc73_human_review.py | A:a_dirs | S:人工裁定不得被机器重跑覆盖；引用要带署名
+inc73_human_review.py[XQ5L]: F:人判两条的工作表生成器：负样本成因与动作可移植性 | R:code:trajectory_pipeline/research/probes/inc73_action_replay.py,code:trajectory_pipeline/executor/branches.py | A:main | S:工作表只摆事实，不给建议裁定；建议会污染人判
+m29_d5_two.json[ZA4M]: F:D-5 判 2 分样本的形态读数：正文原话、命中形态词与 form_profile | R:code:trajectory_pipeline/research/probes/probe_m29_d5_two.py | A:collected_at,note,source | S:读数取自存档原文不是临场重采，站点可能已漂移；形态组合的裁定归人
+m30_live_check.json[ZA4L]: F:M-30 现场取证：10 条待人核行对应 URL 的现场重开读数 | R:code:trajectory_pipeline/research/probes/m30_live_check.py | A:driver,targets | S:现场读数与存档日期不同，只作对读一方
+m30_live_check.py[XQ5M]: F:M-30 现场取证：把待人核行的 URL 重新打开看一遍 | R:code:trajectory_pipeline/executor/browser/page_driver.py | A:_probe,_targets,main | S:现场重开要同一判据；打不开不等于站点不可达
+m30_live_check_run2.json[ZA4L]: F:M-30 现场取证第二轮读数 | R:code:trajectory_pipeline/research/probes/m30_live_check.json | A:driver,targets | S:两轮结果不一致时要说明差异，不要取对自己有利的那轮
+merge_batch_pool.py[XQ5S]: F:把一批落盘产物并进仓库根 P1 存档与负样本池，默认 dry-run | R:code:trajectory_pipeline/executor/pool_add.py,code:trajectory_pipeline/executor/archive.py | A:_pool_keys,main | S:默认 dry-run 是红线，写盘要显式开；池身份按 (url, branch) 键去重
+new_tab_click.json[ZA4L]: F:新开 tab 后点击行为实验读数 | R:code:trajectory_pipeline/executor/browser/camofox_driver.py | A:env | S:环境版本随读数走；换执行层读数不可比
+obscura_nav_failure_codes.json[ZA5T]: F:obscura 面导航失败未截断的原始错误原文读数 | R:code:trajectory_pipeline/research/probes/obscura_nav_failure_codes.py | A:说明,results | S:绕过驱动层 200 字截断直接调 MCP tool 取的原文；RST 是否触发取决于当时那一跳
+obscura_nav_failure_codes.py[XQ6S]: F:现场取证：obscura 面导航失败的完整原文，供机器码判据 | R:code:trajectory_pipeline/executor/browser/nav_failure.py | A:_try_navigate,main | S:不截断才有机器码可判；截断后的文案不得用来推判据
+p01_live_epoch_check.py[XQ4T]: F:P0-1 现场验证：open_tab 后用入口页观察与新页观察定位同一目标的结果 | R:code:trajectory_pipeline/executor/steps/visit.py | A:main | S:验证的是页世代归属，不是页面内容；结论依赖当时驱动行为
+p01_observe_cost.py[XQ4T]: F:S3 代价实测：open_tab 后那次 observe 的真实耗时 | R:code:trajectory_pipeline/executor/steps/visit.py | A:main | S:耗时受机器与网络影响，只说明量级不是常量
+p01_smoke_before_after.py[XQ4T]: F:P0-1 验证：同一存档在 S3 前后首步 click 的定位结果对比 | R:code:trajectory_pipeline/executor/steps/visit.py | A:main | S:S3 前后判据不同，别把旧结果当回归基线
+p01_smoke_check.py[XQ4T]: F:单份存档冒烟读数脚本：打 run 信息、visits、分支分布与 new_tab 步的观察是否填上 | R:code:trajectory_pipeline/executor/archive.py | A:main | S:临时读数脚本按路径传参；只读不改存档
+p01_smoke_first_step.py[XQ4T]: F:打印每份存档里第一个 new_tab 步的观察内容 | R:code:trajectory_pipeline/research/probes/p01_smoke_check.py | A:main | S:专查首步观察是否为空；空观察是 S3 修复的验证点
+p04_cli_e2e.py[XQ4T]: F:P0-4 端到端：用最小假 P1 存档跑两条 CLI 命令，看产物文件是否真的分开 | R:code:trajectory_pipeline/executor/cli.py | A:run,main | S:不联网不开浏览器；假存档只验落点分离不验内容
+p04_reverse_check.py[XQ4S]: F:P0-4 修复的反向验证：逐条回退修复，确认对应测试会红 | R:code:trajectory_pipeline/tests/ | A:run,main | S:反向验证是判「测试有没有守住」的唯一手段；跑完必须还原
+p05_dump_intermediate.py[XQ4T]: F:打印单份存档的顶层与中间页结构概览 | R:code:trajectory_pipeline/executor/steps/aggregator.py | A:main | S:临时读数脚本；键缺失说明该档不是 B/C 路径，不要补默认值
+p05_intermediate_scale.py[XQ4T]: F:P0-5 规模：B/C 中间页里 agent 动作有多少、丢了多少 | R:code:trajectory_pipeline/executor/steps/agent_intermediate.py | A:main | S:丢的动作要按原因分列，合并成一个数就看不出问题在哪
+p05_reverse_check.py[XQ4T]: F:P0-5 契约的反向验证：两条新测试是否真的在守 | R:code:trajectory_pipeline/tests/ | A:run,main | S:同 p04：回退后必须还原，否则等于破坏仓库
+p05a_reverse_check.py[XQ4S]: F:P0-5(a) 的反向验证：两处修复是否被测试守着 | R:code:trajectory_pipeline/tests/ | A:run,main | S:逐处回退逐处验；一次回退多处会分不清哪条测试在守
+p07_classify_input.py[XQ4T]: F:P0-7 探针：①B 分类题看到的候选视图，以及中间页三道题跑没跑 | R:code:trajectory_pipeline/perception/llm_perceptor.py | A:main,_ans | S:只读存档重算视图，不重跑采集
+p08_intermediate_detail.py[XQ4T]: F:P0-8 中间页明细表：每档的步数、失败步、动作构成、候选与结局 | R:code:trajectory_pipeline/executor/steps/agent_intermediate.py | A:main | S:默认目录是当时的实验批次，换批次要显式传路径
+p08_intermediate_rationale.py[XQ4T]: F:P0-8 探针：中间页 agent 的逐步动作与动机，看它为什么不报 links | R:code:trajectory_pipeline/rationale/writer.py | A:main | S:动机文本是模型自述不是事实；判断要看观察与动作
+p08_unresolved_profile.py[XQ4T]: F:P0-8 探针：unresolved 的构成，按 exit_stage 与 exit_signal 分桶 | R:code:trajectory_pipeline/executor/branches.py | A:main | S:分桶是封闭集；新增出口信号要先登记再统计
+paywall_widening_measure.json[ZA6L]: F:Q-20 ② 实测读数：paywall_evidence 的「同句」放宽到多宽的各方案对比 | R:code:trajectory_pipeline/research/probes/paywall_widening_measure.py | A:what,when,how | S:只改切句与取语境粒度、不动词表；改词表就等于换判据，与本读数不可比
+paywall_widening_measure.py[XQ6L]: F:Q-20 ② 实测：把三种放宽方案在盘上全部存档正文上跑一遍比读数 | R:code:trajectory_pipeline/perception/rule_perceptor.py | A:w1_hit,w2_hit,w3_hit,main | S:三条方案只改切句粒度不抄第二份词表；基线是现行 paywall_evidence，别混实现
+per_run_frozen_shape.py[XQ4T]: F:探针：v16 冻结档的行形状与标注落点 | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:main | S:只读冻结档；形状结论用于迁移设计不是判分
+per_run_golden_shape.py[XQ4S]: F:探针：黄金集站点级到轨迹级迁移的形状事实，四个问题的答案都会改迁移设计 | R:code:trajectory_pipeline/evaluation/golden/splits.py | A:main | S:先取证再改结构；用旧形状写迁移会漏掉跨档轨迹
+per_run_placeholder_rows.py[XQ4S]: F:Q-30 读数：5 条占位 per-unit 行在冻结档里留不留 | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:is_placeholder,show,main | S:本脚本只摆读数不下结论——去留由裁决给
+per_run_site_join.py[XQ4S]: F:探针：候选集站点行与 P2 访问点的配对口径是否一致 | R:code:trajectory_pipeline/assembler/schema.py | A:main,_index_of | S:两张表的键口径不同就会静默少配；配对结果要报不上对的行
+per_run_site_key.py[XQ4S]: F:探针：候选集站点行 url 键在三种口径下的差集 | R:code:trajectory_pipeline/evaluation/golden/builder.py | A:_url_hash,_visit_matched,main | S:三种口径差多少要能量出来，否则换键会静默丢行
+per_run_split_membership.py[XQ4S]: F:探针：一条轨迹跨哪几档、头部站点在哪一档 | R:code:trajectory_pipeline/evaluation/golden/splits.py | A:headline_split,main | S:轨迹级标注归哪一档由头部站点决定，跨档事实必须显式处理
+probe_batch_rates.py[XQ5S]: F:读存档不联网：一批存档的判据①真·反爬拦截率与判据② body_text 覆盖率 | R:code:trajectory_pipeline/executor/gatekeeper.py | A:_one,main | S:两个判据要分开报，合并成一个数看不出是拦截还是采集坏了
+probe_iqiyi_body_timing.py[XQ4S]: F:B 项诊断：iqiyi 正文是永远拿不到还是采集时点太早 | R:code:trajectory_pipeline/executor/dom.py | A:main | S:两种成因修法不同；单次空正文不能直接判「站点不给正文」
+probe_m29_d5_two.py[XQ5M]: F:探针：把 D-5 判 2 分的样本逐条摊开（正文原话与命中形态词） | R:code:trajectory_pipeline/evaluation/scorers/d5_scorer.py | A:collect,main | S:只摆证据不下结论；形态组合的裁定归人（m29_d5_two.json 口径）
+probe_obscura_gbk2.py[XQ4T]: F:A 项诊断2：定位 sohu 乱码发生在浏览器端还是传输层 | R:code:trajectory_pipeline/executor/browser/obscura_driver.py | A:main | S:浏览器内与传输层要分别验，混在一起会改错层
+probe_settle_readings.py[XQ5S]: F:读存档不联网：存档里的观察有多少是「读到一半」的 | R:code:trajectory_pipeline/executor/degraded.py | A:_obs_of,main | S:过渡态（URL 有 title 空）要单列比例，不能当站点没有标题
+prompt_ab_anchor.json[ZA4T]: F:D-3/D-9 提示词 A/B 的指纹锚：新旧两版提示词指纹 | R:code:trajectory_pipeline/research/probes/prompt_ab_anchor.py | A:fingerprints | S:指纹是可比性的前提；没有指纹的 A/B 结论不成立
+prompt_ab_anchor.jsonl[ZA4M]: F:提示词 A/B 的逐样本锚点行：dim、sample_id 与新旧两版输出 | R:code:trajectory_pipeline/research/probes/prompt_ab_anchor.py | A:dim,sample_id,old | S:一行一样本一格维度；混维统计会掩盖单维退化
+prompt_ab_anchor.py[XQ5M]: F:D-3/D-9 提示词 A/B：新版锚点表渲染与 v8 冻结时那版对比 | R:code:trajectory_pipeline/evaluation/scorers/rubric_version.py | A:old_style_fingerprint,rebuild_old_prompts,main | S:旧版提示词要按指纹重建而不是凭记忆写；指纹对不上则 A/B 无效
+q23_annotate_kept_rows.json[ZA3T]: F:Q-23 留池行补注后的读数清单 | R:code:trajectory_pipeline/research/probes/q23_annotate_kept_rows.py | A:kept | S:留池不等于判对，补注只是把机器码写进 evidence
+q23_annotate_kept_rows.py[XQ4S]: F:Q-23 留池行的证据补注：把复核机器码写进 evidence | R:code:trajectory_pipeline/executor/archive.py | A:_append_evidence,main | S:只追加 evidence 不改分支；改分支是另一道裁决
+q23_dispose_uh_rows.json[ZA4M]: F:Q-23 出池处置读数：存量 54 条 unreachable_hard 的逐条结局 | R:code:trajectory_pipeline/research/probes/q23_dispose_uh_rows.py | A:url,verdict | S:verdict 是按机器码定的；打开即定案与未打开要分开看
+q23_dispose_uh_rows.py[XQ5M]: F:Q-23 出池处置：把池里存量 unreachable_hard 逐条撤掉 | R:code:trajectory_pipeline/executor/pool_drop.py | A:_verdict,main | S:撤池要留 reason 与回执；凭据与整行文本写盘前过闸门
+q24_q25_guard_facecheck.py[XQ5M]: F:面依赖检查：同一 URL 换客户端面孔，结论会不会变 | R:code:trajectory_pipeline/executor/browser/access_surface.py | A:_fetch,main | S:只记状态行/头/正文前若干字，set-cookie 不记（红线）；三种面孔是同一出口 IP
+q24_q25_guard_facecheck_pool_broken_2026-10-29.txt[ZA3T]: F:面依赖检查在第一组域名上的现场读数文本 | R:code:trajectory_pipeline/research/probes/q24_q25_guard_facecheck.py | A:URL 数,profile | S:只记事实不下结论；日期写进文件名，读数会过期
+q24_q25_guard_facecheck_xacjs_2026-10-29.txt[ZA3T]: F:面依赖检查在 xacjs 域名上的现场读数 | R:code:trajectory_pipeline/research/probes/q24_q25_guard_facecheck.py | A:URL 数,profile | S:同组事实读数；与另一份 txt 不可合并算比例
+q24_q25_guard_host403_probe.txt[ZA3T]: F:5 个 URL 全走现场的取证探针读数（camofox） | R:code:trajectory_pipeline/research/probes/q24_q25_guard_facecheck.py | A:driver,落地 URL | S:全部走现场不读存档证据；单次 403 不足以定分支
+q24_q25_guard_host403_recheck_2026-10-29.txt[ZA3T]: F:403 复查读数：同样 5 个 URL 的现场重开 | R:code:trajectory_pipeline/research/probes/q24_q25_guard_host403_probe.txt | A:driver,落地 URL | S:复查与初查同日不同时，差异要说明而不能择一
+q24_q25_guard_kmslxsh_probe.txt[ZA3T]: F:kmslxsh 三个 URL 的现场取证读数 | R:code:trajectory_pipeline/research/probes/q24_q25_guard_facecheck.py | A:driver,落地 URL | S:小样本只作个别站点的取证，不推广到全域
+q24_q25_guard_realrun_reading.py[XQ5M]: F:护栏真跑读数：护栏上线后真跑记成了什么分支，并与旧批次对照 | R:code:trajectory_pipeline/executor/branches.py,code:trajectory_pipeline/executor/gatekeeper.py | A:main | S:新旧批次口径不同，对照要按批次身份分组；混算会把修复效果算丢
+q24_q25_guard_replay.py[XQ5M]: F:在全库存档上回放两条护栏，量它们的作用面 | R:code:trajectory_pipeline/executor/gatekeeper.py | A:_last_observation,main | S:回放只说明会命中多少行，不等于真跑结果；判据变更后要重跑
+q24_q25_guard_rerun_plan.py[XQ4S]: F:把 19 个有 give-up 命中的任务汇成一份可跑计划 | R:code:trajectory_pipeline/executor/plan.py | A:main | S:计划只覆盖命中任务，别当全量重跑
+r1_pilot_ids.txt[ZA3T]: F:R1 试点的 5 条样本 id 清单 | R:code:trajectory_pipeline/research/probes/golden_ls_r1_readback.py | A:sample_id | S:试点名单固定才可复跑；换名单等于换实验
+settle_readings_after.txt[ZA3T]: F:第二批（修复后）「读到一半」读数复算结果 | R:code:trajectory_pipeline/research/probes/probe_settle_readings.py | A:复算方式 | S:必须先把批次存档复制到临时目录再跑，探针是递归扫的，会混进别批
+settle_readings_prefix.txt[ZA3T]: F:修复前「读到一半」的基线读数：存档数、观察数与过渡态比例 | R:code:trajectory_pipeline/research/probes/settle_readings_after.txt | A:目录,存档 | S:与 after 两版对照才有意义；基线的存档数不同，比率先对齐分母
+subscription_wall_criterion2_measure.json[ZA6L]: F:subscription_wall 判据二（订阅价目门禁）的全量实测读数 | R:code:trajectory_pipeline/research/probes/subscription_wall_criterion2_measure.py | A:what,when,how | S:判据一/判据二/登录门都从同一个真源取；读数是候选判据的实测，不是已上线口径
+subscription_wall_criterion2_measure.py[XQ6M]: F:Q-20 ② 续集：把候选的订阅价目门禁判据在盘上全部存档正文上跑一遍 | R:code:trajectory_pipeline/perception/rule_perceptor.py | A:_bodies_of_archive,main | S:候选判据的命中率要与人核样本对照，单看命中率会把它设得过宽
+
+===/<repository>/.claude/===
+settings.json[FC6T]: F:项目级 Claude Code 设置：只声明两条 Bash 权限白名单（python -c 与 cat） | R:code:CLAUDE.md | A:permissions.allow | S:只放权限、不写模型行为；本文件被 AOCI 基线跟踪，改动会让该条目变 stale
