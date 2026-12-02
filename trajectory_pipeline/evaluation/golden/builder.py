@@ -6337,6 +6337,20 @@ def _archive_name(archive: Mapping[str, Any]) -> str:
 # --------------------------------------------------------------------------
 
 
+def cmd_d10_judge(args: argparse.Namespace) -> int:
+    """``d10-judge`` 子命令：D-10 **因子 B**（LLM 裁判）的薄入口。
+
+    ⚠️ **惰性 import**：``calibration.d10_judge`` 反向依赖本模块的读数常量
+    （经 ``d10_readout``），模块级 import 会成环。函数内 import 不改变
+    依赖方向——本模块仍不 import 评分器的实现，只在运行时调它。
+    """
+    from trajectory_pipeline.evaluation.calibration.d10_judge import (
+        cmd_d10_judge as _impl,
+    )
+
+    return _impl(args)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="python -m trajectory_pipeline.evaluation.golden.builder",
@@ -6647,6 +6661,38 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_agr.set_defaults(func=cmd_agreement)
+
+    # D-10 因子 B（依据陈述）的 LLM 裁判——与 agreement **分开**的一条命令：
+    # agreement 读的是因子 A 的一致率（上岗线口径），本命令产出每站点的
+    # 1–5 档补充读数。合进 agreement 会把两个问题混成一个分母。
+    p_d10 = sub.add_parser(
+        "d10-judge",
+        help="D-10 因子 B：LLM 裁判（依据陈述）逐站点出档",
+    )
+    p_d10.add_argument(
+        "--version", type=int, default=0,
+        help="冻结版本号；不给 = versions.jsonl 里的最新一版",
+    )
+    p_d10.add_argument(
+        "--golden-root", default=str(GOLDEN_ROOT), help="黄金集根（默认 %(default)s）",
+    )
+    p_d10.add_argument(
+        "--p2-root", default=str(PIPELINE_ROOT),
+        help="P1 存档根（默认 %(default)s）——观察从这里反查",
+    )
+    p_d10.add_argument(
+        "--out", default="",
+        help="逐行读数路径（缺省 calibration/v{N}/d10_judge.jsonl）",
+    )
+    p_d10.add_argument("--limit", type=int, default=0, help="只跑前 N 行（调试用）")
+    p_d10.add_argument(
+        "--show-sealed", action="store_true",
+        help=(
+            "破封：把持有集（D-C5）/ 回归集（D-C8）也读出来。默认不读"
+            "（封存面读一眼就回不去）；开了也只作展示，不进任何判定"
+        ),
+    )
+    p_d10.set_defaults(func=cmd_d10_judge)
     return ap
 
 

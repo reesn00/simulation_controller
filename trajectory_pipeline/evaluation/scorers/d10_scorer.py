@@ -23,19 +23,25 @@ rubric v1.3 的 D-10 是**分判两因子**：
 的 ``hard_agreement`` 算出（三态），由**调用方**传进来。本模块**不 import
 golden 包**——依赖方向是 ``golden → scorers``，反向会成环（见架构总览）。
 
-## fail-closed（v1.3 新增的红线）
+## fail-closed（v1.3 新增红线；v1.6 只让出一格）
 
 **判不出 ≠ 判错**。以下情形一律落 ``undetermined``（``score=None``），
 **绝不落 1 档**：
 
 - 未提供 LLM client；
 - 因子 A 判「未判定」（口径 C 三态里的第三态）；
-- 观察存档缺失或不足以支撑判断；
 - 依据陈述文本缺失；
 - LLM 调不通 / JSON 抠不出 / 取值不在契约集合内；
 - 裁判自报「无法判定」。
 
-理由写在 rubric v1.3 的 D-10 卡边界里：**「裁判没判出来」与「结论错了」
+**唯一例外（rubric v1.6）**：因子 A 已判定、但**现场观察不可用**（采集
+缺件 / 截断 / 降级 / 元素被裁剪）时，记 **4 档**并标
+``kind="scored_unverified"``，``reasons`` 写明「依据未核」。它是**缺省值**，
+不是第二个判据来源——下游必须按 ``kind`` 把「验证过的 4」与「未核的 4」
+分开统计。``negative_pool`` 行按设计没有存档，不算采集缺件，仍落
+``undetermined``；依据文本缺失属轨迹侧缺件，也不给保守档。
+
+理由写在 rubric 的 D-10 卡边界里：**「裁判没判出来」与「结论错了」
 是两件事**，把前者记成后者，等于把评估器的失败算成轨迹的缺陷。1 档是
 ★ 一票否决面——拿它去惩罚一次网络抖动，是把红线反过来用。
 
@@ -68,6 +74,17 @@ CONFIDENCE_NONE = 0.0
 #: :func:`~...rubric_version.d10_tier` 查不到 ⇒ 不出分档。
 D10_CANNOT_JUDGE = "无法判定"
 
+#: 现场不可用时的**保守档**（rubric v1.6）。刻意不落 1 档（那是一票否决），
+#: 也不冒充 5 档；4 是「可核事实无矛盾」的缺省值。
+CONSERVATIVE_TIER = 4
+
+#: 判定结果的 ``kind`` 封闭集。``scored`` 与 ``scored_unverified`` **必须
+#: 分开**：前者是裁判核过依据陈述后的档，后者是现场不可用时的缺省档，
+#: 混在一起会让「默认 4」被读成「验证过的 4」。
+KIND_SCORED = "scored"
+KIND_SCORED_UNVERIFIED = "scored_unverified"
+KIND_UNDETERMINED = "undetermined"
+
 
 # ── 协议 ──────────────────────────────────────────────────────────
 
@@ -99,6 +116,9 @@ class D10Case:
     #: 观察存档（P1 的 observation 形态：``body_text`` /
     #: ``interactive_elements`` / ``video_tag_count`` …）。
     observation: Mapping[str, Any] | None = None
+    #: 该行按设计**是否应当**有现场存档。``negative_pool`` 行没有 P1 存档
+    #: 是设计如此（不是采集缺件）——它读不到现场时**不给**保守档。
+    observation_expected: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -106,7 +126,7 @@ class D10Verdict:
     """D-10 的判定结果。"""
 
     score: int | None
-    kind: str  # "scored" | "undetermined"
+    kind: str  # "scored" | "scored_unverified" | "undetermined"
     state: str = rubric_version.D10_STATE_UNDETERMINED
     factor: str | None = None
     evidence: str = ""
@@ -326,6 +346,10 @@ def score_d10(case: D10Case, *,
     """D-10 打分。**永不抛**——LLM 失败 / 解析失败 / 材料不足，
     全部落 ``undetermined``（**不落 1 档**）。
 
+    唯一例外（rubric v1.6）：因子 A 已判定、且 ``observation_expected``
+    为真、但现场不可用时，落 ``score=4, kind="scored_unverified"``；
+    下游必须按 ``kind`` 与真正核过依据的 4 档分开统计。
+
     Args:
         case: 待判读的事实（:class:`D10Case`）。
         llm_client: LLM 后端；``None`` → 本条不出分（fail-closed）。
@@ -354,19 +378,32 @@ def score_d10(case: D10Case, *,
             reasons=("未提供 LLM client——judge 不在评估链内，本条不出分",),
         )
 
-    shortfall = _observation_usable(case.observation)
-    if shortfall:
-        return D10Verdict(
-            score=None, kind="undetermined", state=state,
-            confidence=CONFIDENCE_NONE,
-            reasons=(f"观察不足以判读依据陈述：{shortfall}",),
-        )
     if not str(case.code_evidence or "").strip():
-        # 依据陈述都没有 —— 无从判「依据准不准」。
+        # 依据陈述都没有 —— 这是**轨迹侧缺件**（rubric D-10 的「依据文本
+        # 缺失」），不是「不可核」；给保守档会把缺陷洗成合格。
         return D10Verdict(
-            score=None, kind="undetermined", state=state,
+            score=None, kind=KIND_UNDETERMINED, state=state,
             confidence=CONFIDENCE_NONE,
             reasons=("代码侧没有依据陈述文本——无从判读依据质量",),
+        )
+
+    shortfall = _observation_usable(case.observation)
+    if shortfall:
+        if not case.observation_expected:
+            # ``negative_pool`` 行按设计没有 P1 存档：不是采集缺件，
+            # 给保守 4 会系统性抬高均值（rubric v1.6 的口径边界）。
+            return D10Verdict(
+                score=None, kind=KIND_UNDETERMINED, state=state,
+                confidence=CONFIDENCE_NONE,
+                reasons=(f"该行按设计没有现场存档（negative_pool），"
+                         f"不按采集缺件记保守档：{shortfall}",),
+            )
+        return D10Verdict(
+            score=CONSERVATIVE_TIER, kind=KIND_SCORED_UNVERIFIED,
+            state=state, confidence=CONFIDENCE_NONE,
+            reasons=(f"现场不可用，按 rubric v1.6 保守档记 "
+                     f"{CONSERVATIVE_TIER}；**依据未核**（{shortfall}），"
+                     "不是「依据有瑕疵」",),
         )
     user_prompt = _render_user(case)
     try:
@@ -441,7 +478,11 @@ def _parse_response(raw: str | None) -> tuple[dict[str, Any] | None, str]:
 __all__ = [
     "CONFIDENCE_JUDGED",
     "CONFIDENCE_NONE",
+    "CONSERVATIVE_TIER",
     "D10_CANNOT_JUDGE",
+    "KIND_SCORED",
+    "KIND_SCORED_UNVERIFIED",
+    "KIND_UNDETERMINED",
     "D10_SYSTEM_PROMPT",
     "D10_BODY_CHARS",
     "D10_ELEMENTS",
