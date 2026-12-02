@@ -299,8 +299,59 @@ def _now_iso() -> str:
     return datetime.now(tz=timezone.utc).isoformat(timespec="seconds")
 
 
+def _render_openai_tools(tools: Any, used_names: set[str]) -> list[str]:
+    """openai 视图的 ``tools`` 段 → 可读的工具备选清单。
+
+    只排版**视图里已经声明的**工具, 不在这里补抄或发明工具——声明本身由
+    轨迹合成流程（:mod:`assembler.views` / :mod:`assembler.task_view`）
+    从 :mod:`trajectory_pipeline.toolcatalog` 投影产出, 本函数只负责让
+    标注员在 LS 页面里看得见它。
+
+    每条给三样标注员核对调用合法性时需要的信息:
+    - 工具名与参数槽（``必填`` / ``可选``）;
+    - 行为说明（模型是被这段说明引导的）;
+    - ``[已调用]`` / ``[未调用]``——按本轨迹的 ``tool_calls`` 反查,
+      一眼分清「声明了但没用」与「真的用过」。
+    """
+    if not isinstance(tools, list) or not tools:
+        return []
+    lines = [f"── tools（工具备选声明，共 {len(tools)} 条）──"]
+    for tool in tools:
+        if not isinstance(tool, dict):
+            continue
+        function = tool.get("function") or {}
+        name = str(function.get("name") or "?")
+        description = str(function.get("description") or "").strip()
+        parameters = function.get("parameters") or {}
+        properties = parameters.get("properties") or {}
+        required = set(parameters.get("required") or ())
+        if isinstance(properties, dict) and properties:
+            slots = ", ".join(
+                f"{param}: {meta.get('type', 'string') if isinstance(meta, dict) else 'string'}"
+                f"（{'必填' if param in required else '可选'}）"
+                for param, meta in properties.items()
+            )
+        else:
+            slots = "无参数"
+        status = "已调用" if name in used_names else "未调用"
+        line = f"• {name}({slots}) [{status}]"
+        if description:
+            line += f" — {description}"
+        lines.append(line)
+        if isinstance(properties, dict):
+            for param, meta in properties.items():
+                desc = meta.get("description") if isinstance(meta, dict) else None
+                if desc:
+                    lines.append(f"    · {param}: {desc}")
+    return lines
+
+
 def render_openai_text(openai: Any) -> str:
     """openai 视图（function-calling 形态）→ 逐轮文本。
+
+    **先列 ``tools`` 备选声明, 再列逐轮消息**——训练视图是
+    ``{messages, tools}`` 一体, 只渲染 messages 会让标注页看不到模型
+    可选的动作空间（历史缺陷: LS 的「OpenAI 视图」只有对话, 没有工具）。
 
     tool_call 的 ``arguments`` 可能是任意 JSON 串, 原样缩进展示 —— 标注员
     需要核对的就是参数本身。
@@ -311,17 +362,28 @@ def render_openai_text(openai: Any) -> str:
       ⚠️ **2026-10-19 增量六十一发现**:本函数历史上只接受 ``list``,
       与 P3 实际写盘形态脱节,生产推到 LS 后 ``openai_text`` 全是占位文案
       ``"(openai 视图缺失或形态异常)"``。本次补兼容并加契约测试盯住。
-    - **list** —— 旧测试 fixture 形态（保留兼容）。
+    - **list** —— 旧测试 fixture 形态（保留兼容; 没有 tools 段可渲染）。
 
     Args:
-        openai: dict（含 messages / samples 键）或 list[message]。
+        openai: dict（含 messages / tools 键）或 list[message]。
     """
-    # 解包:dict 形态 → 取出 messages list
+    # 解包:dict 形态 → 取出 messages list 与 tools 段
+    tools: Any = None
     if isinstance(openai, dict):
+        tools = openai.get("tools")
         openai = openai.get("messages")
     if not isinstance(openai, list):
         return "(openai 视图缺失或形态异常)"
-    lines: list[str] = []
+    # 本轨迹真实调用过的工具名——给 tools 段标注 [已调用] / [未调用]。
+    used_names: set[str] = set()
+    for message in openai:
+        if not isinstance(message, dict):
+            continue
+        for call in message.get("tool_calls") or []:
+            if isinstance(call, dict):
+                function = call.get("function") or {}
+                used_names.add(str(function.get("name") or ""))
+    lines: list[str] = _render_openai_tools(tools, used_names)
     for message in openai:
         if not isinstance(message, dict):
             continue

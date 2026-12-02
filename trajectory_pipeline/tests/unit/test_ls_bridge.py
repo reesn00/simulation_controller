@@ -576,6 +576,57 @@ class TestRenderOpenaiText形态:
         ])
         assert "click" in out
 
+    def test_dict形态_渲染tools备选声明与调用标记(self):
+        """``tools`` 段必须进标注页文本——这是模型可选的动作空间。
+
+        历史缺陷：LS 的「OpenAI 视图」只渲染 messages，标注员看不到
+        工具声明，也无从判断某次调用是否在声明范围内。本用例盯住
+        工具名、参数槽、必填/可选、以及按本轨迹 ``tool_calls`` 反查的
+        ``[已调用]`` / ``[未调用]`` 标记。
+        """
+        from trajectory_pipeline.evaluation.ls_bridge.exporter import (
+            render_openai_text,
+        )
+        p3_view = {
+            "sample_id": "T040__3f5a5488",
+            "messages": [
+                {"role": "assistant", "content": "", "tool_calls": [
+                    {"id": "call_0",
+                     "function": {"name": "goto", "arguments": '{"url": "x"}'}},
+                ]},
+            ],
+            "tools": [
+                {"type": "function", "function": {
+                    "name": "goto",
+                    "description": "打开一个网址。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"url": {
+                            "type": "string", "description": "要打开的完整网址。"}},
+                        "required": ["url"],
+                    },
+                }},
+                {"type": "function", "function": {
+                    "name": "web_search",
+                    "description": "在互联网上检索。",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"search_term": {
+                            "type": "string", "description": "检索词。"}},
+                        "required": ["search_term"],
+                    },
+                }},
+            ],
+        }
+        out = render_openai_text(p3_view)
+        assert "tools（工具备选声明，共 2 条）" in out
+        assert "• goto(url: string（必填）) [已调用]" in out
+        assert "• web_search(search_term: string（必填）) [未调用]" in out
+        assert "要打开的完整网址。" in out
+        assert "检索词。" in out
+        # 工具段在消息之前：声明是阅读轨迹的上下文
+        assert out.index("工具备选声明") < out.index("── assistant")
+
     def test_空形态返占位(self):
         """非 dict 非 list（int / None / str）→ 占位文案（已知契约）。"""
         from trajectory_pipeline.evaluation.ls_bridge.exporter import (
