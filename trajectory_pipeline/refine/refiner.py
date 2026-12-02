@@ -75,6 +75,25 @@ MAX_CANDIDATE_CHARS = 100_000
 #: 同一笔账的两个数字，**不许混算**。
 _ITEM_CHAR_BUDGET = 40_000
 
+#: **分段精炼**的单段候选**字符预算**。
+#:
+#: 当一份观察的候选（正文 + 元素 + 链接）超过这个预算时，不再一次性
+#: 塞给模型，而是**按顺序切成若干段**逐段精炼。动机有两条：
+#:
+#: 1. **注意力**：几百个编号项挤在一次输出里，模型容易漏看后半段；
+#: 2. **可处理性**：原来的单段路径在候选超预算时直接 fail-closed
+#:    （``输入预算不足以覆盖全部候选``），大页面等于**永远不精炼**。
+#:
+#: ⚠️ 必须小于 :data:`MAX_CANDIDATE_CHARS`（单段仍走原有预算判据），
+#: 否则切出来的段自己又会超预算。
+CHUNK_CHAR_BUDGET = 40_000
+
+#: **分段精炼**的单段候选**条目数**上限。
+#:
+#: 字符与条目两个判据取**先到者**：长 URL 的链接段可能字符不多但条目极多，
+#: 单看字符会让一次请求塞进上千条链接。条目数直接决定模型要「扫」多少项。
+CHUNK_ITEM_BUDGET = 300
+
 #: 提示给模型的行数上限的上下限。
 _MIN_MAX_LINES = 3
 _MAX_MAX_LINES = 40
@@ -158,6 +177,10 @@ class RefineOutcome:
     candidates_shown: int = 0
     error: str = ""
     call: Mapping[str, Any] = field(default_factory=dict)
+    #: **分了几段**（单段快路径恒为 1）。分段是输入侧的切分，不改变选择协议。
+    chunks_total: int = 1
+    #: **失败了几段**（分段安全回退：失败段整段保留，见 :func:`_refine_chunked`）。
+    chunks_failed: int = 0
 
     @property
     def ok(self) -> bool:
@@ -174,6 +197,8 @@ class RefineOutcome:
             "candidates_shown": self.candidates_shown,
             "error": self.error,
             "call": dict(self.call),
+            "chunks_total": self.chunks_total,
+            "chunks_failed": self.chunks_failed,
         }
 
 
@@ -204,6 +229,9 @@ class RefineStep:
     candidates_shown: int = 0
     error: str = ""
     call: Mapping[str, Any] = field(default_factory=dict)
+    #: 分段数 / 失败段数（见 :class:`RefineOutcome` 的同名键）。
+    chunks_total: int = 1
+    chunks_failed: int = 0
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -218,6 +246,8 @@ class RefineStep:
             "candidates_shown": self.candidates_shown,
             "error": self.error,
             "call": dict(self.call),
+            "chunks_total": self.chunks_total,
+            "chunks_failed": self.chunks_failed,
         }
 
 
@@ -251,17 +281,31 @@ def estimate_max_lines(
     return max(_MIN_MAX_LINES, min(_MAX_MAX_LINES, limit // avg))
 
 
-def parse_selection(raw: str | None, count: int) -> tuple[list[int], str]:
+def parse_selection(
+    raw: str | None,
+    count: int,
+    *,
+    allow_empty: bool = False,
+) -> tuple[list[int], str]:
     """模型原文 → 行号表（1 基）。
+
+    Args:
+        allow_empty: **空输出是否合法**。分段精炼里「本段全是噪声、一个都
+            不选」是模型按提示词第 6 条给出的正常结果（输出空字符串）——
+            此时必须与「模型没回话」（``raw is None``）区分开：
+            前者合法、后者失败。单段路径保持 ``False``（原有纪律不变：
+            整页一个都不选 = 删光，按失败处理）。
 
     Returns:
         ``(行号表, 错误原因)``——错误原因非空时行号表必为空。
     """
-    if raw is None or not raw.strip():
+    if raw is None:
         return [], "模型没回话"
     text = _FENCE_RE.sub("", raw.strip()).strip()
     text = text.strip("[]()（）【】")
     if not text:
+        if allow_empty:
+            return [], ""
         return [], "模型没回话"
     if not _ALLOWED_RE.match(text):
         return [], f"输出不是纯编号：{text[:40]!r}"
@@ -626,6 +670,362 @@ def _fit_items(
     return [item for _, item in chosen]
 
 
+# ── 分段精炼（输入侧切分，不改选择协议）──────────────────────────────
+
+
+@dataclass(frozen=True, slots=True)
+class _Chunk:
+    """一段候选。
+
+    ⚠️ 每项都带**段内真实下标**（正文 / 元素 / 链接各自 1 基），
+    不是全局 1 基——``build_user_payload`` 按局部重新编号（从 1 起），
+    模型回的是局部编号，合并时用这里的下标映射回原清单。
+    这样切段**不需要改提示词或 payload 格式**。
+    """
+
+    body: tuple[tuple[int, str], ...] = ()
+    elements: tuple[tuple[int, tuple[str, str]], ...] = ()
+    links: tuple[tuple[int, tuple[str, str]], ...] = ()
+
+
+def _needs_chunks(
+    candidates: Sequence[str],
+    elements: Sequence[tuple[str, str]],
+    links: Sequence[tuple[str, str]],
+) -> bool:
+    """这份候选是否要分段（字符或条目任一超预算）。"""
+    chars = sum(len(c) + 1 for c in candidates)
+    chars += sum(len(a) + len(b) + 2 for a, b in elements)
+    chars += sum(len(a) + len(b) + 2 for a, b in links)
+    count = len(candidates) + len(elements) + len(links)
+    return chars > CHUNK_CHAR_BUDGET or count > CHUNK_ITEM_BUDGET
+
+
+def _pack_chunks(
+    candidates: Sequence[str],
+    elements: Sequence[tuple[str, str]],
+    links: Sequence[tuple[str, str]],
+) -> list[_Chunk]:
+    """按**页面顺序**把三段候选贪心切成若干段。
+
+    三段的顺序是固定的：正文 → 元素 → 链接（与 payload 的编号空间一致）。
+    切点只落在**项与项之间**，绝不把一个候选行/元素/链接切一半——
+    「半截候选」在渲染层仍然按原文重建（编号对得上就行），但会让模型
+    看到半句话，影响选择质量。
+
+    单项自身超预算时**独占一段**（``count == 0`` 时不切），
+    否则会陷入「永远切不完」的死循环。
+    """
+    items: list[tuple[str, int, Any, int]] = []
+    for i, line in enumerate(candidates, 1):
+        items.append(("body", i, line, len(line) + 1))
+    for i, item in enumerate(elements, 1):
+        items.append(("element", i, item, len(item[0]) + len(item[1]) + 2))
+    for i, item in enumerate(links, 1):
+        items.append(("link", i, item, len(item[0]) + len(item[1]) + 2))
+
+    chunks: list[_Chunk] = []
+    body: list[tuple[int, str]] = []
+    elems: list[tuple[int, tuple[str, str]]] = []
+    lnks: list[tuple[int, tuple[str, str]]] = []
+    chars = 0
+    count = 0
+    for kind, idx, value, cost in items:
+        if count and (
+            chars + cost > CHUNK_CHAR_BUDGET
+            or count + 1 > CHUNK_ITEM_BUDGET
+        ):
+            chunks.append(_Chunk(tuple(body), tuple(elems), tuple(lnks)))
+            body, elems, lnks = [], [], []
+            chars = 0
+            count = 0
+        if kind == "body":
+            body.append((idx, value))
+        elif kind == "element":
+            elems.append((idx, value))
+        else:
+            lnks.append((idx, value))
+        chars += cost
+        count += 1
+    if count:
+        chunks.append(_Chunk(tuple(body), tuple(elems), tuple(lnks)))
+    return chunks
+
+
+def estimate_calls(
+    body: str,
+    limit: int | None = None,
+    *,
+    semantic: bool = False,
+    elements: Sequence[tuple[str, str]] = (),
+    links: Sequence[tuple[str, str]] = (),
+) -> int:
+    """这份观察预计要发**几次** LLM 请求（分段后可能 > 1）。
+
+    ``--max-calls`` 是「整批最多多少次请求」——按「一条观察 = 一次请求」
+    估会在分段时低估（一段一请求），预算就会被悄悄超掉。
+
+    ⚠️ 入参与 :func:`needs_refine` **同款**（原始正文 + 语义开关），
+    内部按**同一份** :mod:`body_lines` 候选构造再套分段判据。不要把
+    原始正文字符串直接当候选序列传进来——那样会把每个**字符**当成一项。
+    """
+    if semantic:
+        candidates = [
+            line for line, _flag in body_lines.candidate_lines_with_noise(body)
+        ]
+    else:
+        candidates = body_lines.candidate_lines(body)
+    if not _needs_chunks(candidates, elements, links):
+        return 1
+    return len(_pack_chunks(candidates, elements, links))
+
+
+def _merge_many_ledgers(
+    ledgers: Sequence[Mapping[str, Any]],
+    *,
+    chunks: int,
+    chunks_failed: int,
+) -> dict[str, Any]:
+    """N 段调用的账**合并成一行**（与 :func:`_merge_ledgers` 同口径）。
+
+    ``latency_ms`` / token 是**求和**（每一段都真花了钱与时间）；
+    ``error`` 把各段失败原因拼起来（空的不记）；``finish_reason`` 取
+    最后一段；``retried`` / ``retry_max_tokens`` 只要任一段重试过就置位。
+    """
+    base = dict(ledgers[0]) if ledgers else {}
+    latency = 0
+    prompt_tokens = 0
+    completion_tokens = 0
+    prompt_seen = False
+    completion_seen = False
+    errors: list[str] = []
+    retried = False
+    retry_max = 0
+    for ledger in ledgers:
+        latency += int(ledger.get("latency_ms") or 0)
+        if ledger.get("prompt_tokens") is not None:
+            prompt_tokens += int(ledger["prompt_tokens"])
+            prompt_seen = True
+        if ledger.get("completion_tokens") is not None:
+            completion_tokens += int(ledger["completion_tokens"])
+            completion_seen = True
+        if ledger.get("error"):
+            errors.append(str(ledger["error"]))
+        if ledger.get("retried"):
+            retried = True
+            retry_max = max(retry_max, int(ledger.get("retry_max_tokens") or 0))
+    base["latency_ms"] = latency
+    base["prompt_tokens"] = prompt_tokens if prompt_seen else None
+    base["completion_tokens"] = completion_tokens if completion_seen else None
+    base["error"] = "；".join(errors)
+    base["finish_reason"] = str(
+        (ledgers[-1].get("finish_reason") if ledgers else "") or ""
+    )
+    if retried:
+        base["retried"] = True
+        base["retry_max_tokens"] = retry_max
+    base["chunks"] = chunks
+    base["chunks_failed"] = chunks_failed
+    return base
+
+
+def _chat_with_retries(
+    client: Any,
+    payload: str,
+) -> tuple[str | None, dict[str, Any]]:
+    """发一次选行请求；**只对两类可恢复失败**各重试一次。
+
+    - ``budget:``（输出预算用尽）⇒ **换大预算**重发（换预算能好）；
+    - ``transport:``（超时 / 连不上）⇒ 同预算重发（换预算只会更容易超时）。
+
+    这两条与 :func:`refine_body` 原实现逐字一致，抽出来是为了让
+    **单段快路径与分段路径共用同一套重试纪律**——两份实现必然漂。
+    """
+    raw = client.chat(REFINE_SYSTEM, payload)
+    ledger = _call_ledger(client)
+
+    # ``finish_reason == "length"`` 在选行类调用里是失败：
+    # 编号表只回了一半 ⇒ 剩下的行模型根本没表态 ⇒ 不能当成「只想要第 1 行」。
+    if raw is not None and str(ledger.get("finish_reason") or "") == "length":
+        raw = None
+        ledger["error"] = _TRUNCATED_ERR
+
+    if raw is None and _is_budget_exhausted(ledger.get("error")):
+        retry_tokens = _retry_max_tokens(client)
+        if retry_tokens > _current_max_tokens(client):
+            try:
+                raw = client.chat(
+                    REFINE_SYSTEM, payload, max_tokens=retry_tokens,
+                )
+            except TypeError:
+                raw = None
+            else:
+                ledger = _merge_ledgers(
+                    ledger, _call_ledger(client), retry_max_tokens=retry_tokens,
+                )
+                if (raw is not None
+                        and str(ledger.get("finish_reason") or "") == "length"):
+                    raw = None
+                    ledger["error"] = (
+                        "budget:max_tokens 用尽（finish_reason=length，"
+                        "换大预算重试后选行结果仍被截断）"
+                    )
+    elif raw is None and _is_transport_error(ledger.get("error")):
+        try:
+            raw = client.chat(REFINE_SYSTEM, payload)
+        except TypeError:
+            raw = None
+        else:
+            ledger = _merge_ledgers(
+                ledger, _call_ledger(client),
+                retry_max_tokens=_current_max_tokens(client),
+            )
+            if (raw is not None
+                    and str(ledger.get("finish_reason") or "") == "length"):
+                raw = None
+                ledger["error"] = _TRUNCATED_ERR
+    return raw, ledger
+
+
+def _refine_chunked(
+    client: Any,
+    candidates: Sequence[str],
+    elements: Sequence[tuple[str, str]],
+    links: Sequence[tuple[str, str]],
+    *,
+    focus: Sequence[str],
+    keep: Sequence[str],
+    url: str,
+    title: str,
+    limit: int | None,
+    semantic: bool,
+    noise_by_line: Mapping[str, bool],
+) -> RefineOutcome:
+    """分段精炼：逐段选编号 → 合并 → **全局校验**。
+
+    ## 失败策略：分段安全回退
+
+    某一段失败（没回话 / 输出不纯 / 行号越界）时，**该段整段保留**，
+    其余段照常使用模型的选择。这不是「用部分结果下结论」——每一段都
+    **完整展示给了模型**，失败段保留的也全是原文（只可能多留，不可能
+    造词）。与「输入被预算截断后仍拿残缺清单下结论」是两回事。
+
+    ## 为什么校验必须后移到合并之后
+
+    ``keep``（下一步操作目标）可能只落在某一段。若按段校验，
+    不含目标的那几段会因为「一个都没选」或「目标没保住」被误判失败
+    ⇒ 整条回退，比不分段还差。⇒ 全局只在合并后跑一次
+    :func:`validate_selection`。
+
+    ⚠️ **全段失败** ⇒ ``source="failed"``（渲染层整条回退原文，与不精炼
+    逐字一致）；只有部分失败才标 ``llm``（真做了压缩）。
+    """
+    chunks = _pack_chunks(candidates, elements, links)
+    selected_body: set[int] = set()
+    selected_elements: set[int] = set()
+    selected_links: set[int] = set()
+    ledgers: list[Mapping[str, Any]] = []
+    failed = 0
+
+    for chunk in chunks:
+        total = len(chunk.body) + len(chunk.elements) + len(chunk.links)
+        if not total:
+            continue
+        local_body = [line for _, line in chunk.body]
+        local_elements = [item for _, item in chunk.elements]
+        local_links = [item for _, item in chunk.links]
+        payload = build_user_payload(
+            local_body,
+            focus=focus,
+            keep=keep,
+            url=url,
+            title=title,
+            max_lines=estimate_max_lines(local_body, limit, semantic=semantic),
+            noise_flags=[noise_by_line.get(line, False) for line in local_body],
+            elements=local_elements,
+            links=local_links,
+        )
+        raw, ledger = _chat_with_retries(client, payload)
+        ledgers.append(ledger)
+
+        if raw is None:
+            failed += 1
+            selected_body.update(i for i, _ in chunk.body)
+            selected_elements.update(i for i, _ in chunk.elements)
+            selected_links.update(i for i, _ in chunk.links)
+            continue
+
+        picked, err = parse_selection(raw, total, allow_empty=True)
+        if err:
+            failed += 1
+            selected_body.update(i for i, _ in chunk.body)
+            selected_elements.update(i for i, _ in chunk.elements)
+            selected_links.update(i for i, _ in chunk.links)
+            continue
+
+        body_picked, elem_picked, link_picked = split_selection(
+            picked,
+            n_body=len(chunk.body),
+            n_elements=len(chunk.elements),
+            n_links=len(chunk.links),
+        )
+        selected_body.update(chunk.body[k - 1][0] for k in body_picked)
+        selected_elements.update(chunk.elements[k - 1][0] for k in elem_picked)
+        selected_links.update(chunk.links[k - 1][0] for k in link_picked)
+
+    call = _merge_many_ledgers(
+        ledgers, chunks=len(chunks), chunks_failed=failed,
+    )
+    if failed == len(chunks):
+        return RefineOutcome(
+            source="failed",
+            candidates=len(candidates),
+            candidates_shown=len(candidates),
+            error="全部分段失败（安全回退：整段保留原文）",
+            chunks_total=len(chunks),
+            chunks_failed=failed,
+            call=call,
+        )
+
+    body_idx = sorted(selected_body)
+    elem_idx = sorted(selected_elements)
+    link_idx = sorted(selected_links)
+    err = validate_selection(
+        body_idx,
+        candidates,
+        focus=focus,
+        keep=keep,
+        element_picked=elem_idx,
+        elements=elements,
+        link_picked=link_idx,
+        links=links,
+    )
+    if err:
+        return RefineOutcome(
+            source="failed",
+            candidates=len(candidates),
+            candidates_shown=len(candidates),
+            error=err,
+            chunks_total=len(chunks),
+            chunks_failed=failed,
+            call=call,
+        )
+
+    lines = tuple(candidates[i - 1] for i in body_idx)
+    return RefineOutcome(
+        source="llm",
+        lines=lines,
+        elements=tuple(elements[i - 1] for i in elem_idx),
+        links=tuple(links[i - 1] for i in link_idx),
+        dropped=len(candidates) - len(lines),
+        candidates=len(candidates),
+        candidates_shown=len(candidates),
+        chunks_total=len(chunks),
+        chunks_failed=failed,
+        call=call,
+    )
+
+
 def refine_body(
     client: Any,
     body: str,
@@ -643,9 +1043,10 @@ def refine_body(
 
     Args:
         client: :class:`~trajectory_pipeline.llm.client.LLMClient`（**只读**：
-            本函数不碰它的连接状态）。正常**只发一次** ``chat``；只有
-            「输出预算用尽」那一种失败会**换大预算再发一次**
-            （见 :data:`BUDGET_RETRY_FACTOR`）。
+            本函数不碰它的连接状态）。**小页只发一次** ``chat``；候选超预算
+            时**分段**（每段一次，见 :data:`CHUNK_CHAR_BUDGET` /
+            :data:`CHUNK_ITEM_BUDGET`），失败段安全回退整段保留。单段内的
+            「输出预算用尽 / 超时」仍会各重试一次（见 :data:`BUDGET_RETRY_FACTOR`）。
         body: **取证态全文**（P1 的 ``body_text``，不截断）。
         limit: 训练视图的字数上限。新渲染路径传 ``None``，没有硬顶；
             该值只影响 legacy 模式是否发起请求，不会裁剪训练观察。
@@ -690,6 +1091,26 @@ def refine_body(
             candidates_shown=len(candidates),
         )
 
+    # ── 分段判定（输入侧）────────────────────────────────────────
+    # 候选超预算时**切段**而不是 fail-closed：每一段都完整展示给模型，
+    # 不会出现「模型只看了一部分却要它下结论」。失败策略见
+    # :func:`_refine_chunked`（分段安全回退）。
+    if _needs_chunks(candidates, elements, links):
+        return _refine_chunked(
+            client,
+            candidates,
+            elements,
+            links,
+            focus=focus,
+            keep=keep,
+            url=url,
+            title=title,
+            limit=limit,
+            semantic=semantic,
+            noise_by_line=noise_by_line,
+        )
+
+    # ── 单段快路径（原有行为，逐字不变）────────────────────────
     shown = _select_shown(candidates, focus=focus, keep=keep)
     elem_shown = _fit_items(elements, keep=keep, char_budget=_ITEM_CHAR_BUDGET)
     link_shown = _fit_items(links, keep=keep, char_budget=_ITEM_CHAR_BUDGET)
@@ -710,80 +1131,7 @@ def refine_body(
         shown, focus=focus, keep=keep, url=url, title=title, max_lines=max_lines,
         noise_flags=noise_flags, elements=elem_shown, links=link_shown,
     )
-    raw = client.chat(REFINE_SYSTEM, payload)
-    ledger = _call_ledger(client)
-
-    # ⚠️ **``finish_reason == "length"`` 在这里是失败**（H-41）。
-    # 客户端**刻意**不因它作废（``chat()`` 的返回行为一字不动），
-    # 因为散文类调用拿到半截文字也有用。但**选行类调用不行**：
-    # 编号表只回了一半 ⇒ 剩下的行模型**根本没表态** ⇒ 把它当成
-    # 「模型只想要第 1 行」就会**静默丢掉**后面所有内容。
-    # ⇒ 归一成 ``budget:`` 错误 ⇒ 走「换大预算重试一次」这条路。
-    if raw is not None and str(ledger.get("finish_reason") or "") == "length":
-        raw = None
-        ledger["error"] = _TRUNCATED_ERR
-
-    if raw is None and _is_budget_exhausted(ledger.get("error")):
-        # 预算用尽：**换预算能好**，重发同一个预算不能（客户端内部也这么
-        # 判：`budget:` 不进重试循环）。所以这里换大预算**重试一次**。
-        #
-        # ⚠️ 只一次：预算一直不够说明这个模型在这个输入上就是话多，
-        # 再试就是烧钱。第二次还失败 ⇒ 整条作废 ⇒ 完整保留原文（零回归）。
-        retry_tokens = _retry_max_tokens(client)
-        if retry_tokens <= _current_max_tokens(client):
-            # ⚠️ **已经在顶**（H-41）：换不出更大的预算 ⇒ 重发同一个预算
-            # 结果必然一样 ⇒ **不烧钱**，整条直接作废（完整保留原文）。
-            pass
-        else:
-            try:
-                raw = client.chat(
-                    REFINE_SYSTEM, payload, max_tokens=retry_tokens,
-                )
-            except TypeError:
-                # 客户端不认 ``max_tokens``（第三方实现/假客户端）⇒ 这次重试
-                # **根本没发生** ⇒ 账本**不动**（标成 ``retried`` 就是撒谎）。
-                raw = None
-            else:
-                ledger = _merge_ledgers(
-                    ledger, _call_ledger(client), retry_max_tokens=retry_tokens,
-                )
-                # 重试**也**被截断 ⇒ 换预算这条路已经走到头 ⇒ 整条作废。
-                if (raw is not None
-                        and str(ledger.get("finish_reason") or "") == "length"):
-                    raw = None
-                    ledger["error"] = (
-                        "budget:max_tokens 用尽（finish_reason=length，"
-                        "换大预算重试后选行结果仍被截断）"
-                    )
-    elif raw is None and _is_transport_error(ledger.get("error")):
-        # ⚠️ **超时也要重试**（H-41 阶段 2 · 方案 26 §6.3 #8）。
-        #
-        # 此前只有 ``budget:`` 触发重试 ⇒ ``transport:``（超时）直接
-        # **静默退回完整保留原文**——报表上只多一行「失败」，看不出
-        # 「预算变了 / 输入变大了」这个真正的原因（这正是阶段 1 把
-        # ``DEFAULT_TIMEOUT_S`` 从 90 抬到 600 的动机）。
-        #
-        # ⚠️ **不换预算**：超时是「没等到响应」，不是「输出不够」——
-        # 换大输出预算**只会更容易超时**（反效果）。这里换的是
-        # **时间**：同 payload、同预算，再发一次。
-        #
-        # ⚠️ **客户端内部已经重试过**（``max_retries + 1`` 次），所以
-        # 这一层的重试是**加倍**⇒ 最坏耗时翻倍。批次的总上限由
-        # ``cli refine --max-calls`` 兜着。
-        #
-        # ⚠️ 只一次：重试还不成 ⇒ 整条作废 ⇒ 完整保留原文（零回归）。
-        try:
-            raw = client.chat(REFINE_SYSTEM, payload)
-        except TypeError:
-            raw = None
-        else:
-            ledger = _merge_ledgers(
-                ledger, _call_ledger(client),
-                retry_max_tokens=_current_max_tokens(client),
-            )
-            if raw is not None and str(ledger.get("finish_reason") or "") == "length":
-                raw = None
-                ledger["error"] = _TRUNCATED_ERR
+    raw, ledger = _chat_with_retries(client, payload)
 
     if raw is None:
         return RefineOutcome(
@@ -832,11 +1180,14 @@ def refine_body(
 
 __all__ = [
     "BUDGET_RETRY_FACTOR",
+    "CHUNK_CHAR_BUDGET",
+    "CHUNK_ITEM_BUDGET",
     "MAX_CANDIDATE_CHARS",
     "RECOMMENDED_MAX_TOKENS",
     "REFINE_PROMPT_VERSION",
     "RefineOutcome",
     "RefineStep",
+    "estimate_calls",
     "estimate_max_lines",
     "needs_refine",
     "parse_selection",

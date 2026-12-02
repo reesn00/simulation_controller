@@ -3633,6 +3633,26 @@ def _print_pool_note(root: Path, kind: str) -> None:
           f"旧面 {total} 份 → legacy/（{parts}，只读存量）")
 
 
+def _warn_missing_sidecars(refined_dir: Any, mode: str) -> None:
+    """语义渲染已默认开启、但旁挂目录为空/不存在时**显式提示**。
+
+    为什么必须印：默认语义模式下，旁挂缺失会让整批观察**静默回退**
+    完整原文——产物与不精炼逐字一致，报表上看起来「一切正常」，
+    而人以为「默认已经精简过了」。先把「得跑 refine」说破。
+    """
+    if mode != observation_view.VIEW_MODE_SEMANTIC or not refined_dir:
+        return
+    directory = Path(str(refined_dir))
+    try:
+        has_sidecar = any(directory.glob("*.refined.json"))
+    except OSError:
+        has_sidecar = False
+    if not has_sidecar:
+        print(f"  ⚠️ 语义渲染已默认开启，但 {directory} 下没有精炼旁挂 ⇒ "
+              f"本批**整条回退完整原文**（不裁剪）；"
+              f"先跑 `refine --semantic` 产出旁挂")
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     """P1 → P2 → P3 组装。**全离线，不开浏览器。**
 
@@ -3661,15 +3681,24 @@ def cmd_build(args: argparse.Namespace) -> int:
     # 旧面默认**不重渲染**（owner 裁定 2026-11-10）：旧面是只读存量，
     # 清过的 legacy 池不该自己长回来。要重建旧批次显式加 --include-legacy。
     include_legacy = bool(getattr(args, "include_legacy", False))
-    # 精炼旁挂（方案 25）：``None`` = 不做精炼（默认，行为与今天逐字一致）。
+    from trajectory_pipeline.storage import refined_dir as storage_refined_dir
+
+    # 精炼旁挂：**默认接入流程**（owner 2026-12-02）。不给 --refined-dir 时
+    # 去 ``output/pipeline/refined/`` 找；没跑过 ``refine`` 就读不到 ⇒
+    # 整条回退完整原文（与不精炼时逐字一致，**不裁剪、不猜**）。
     refined_dir = getattr(args, "refined_dir", None)
-    # 渲染模式：默认 full 完整保留 P1；semantic 用 LLM 选择逐字重建。
-    # 语义旁挂不可用时整条回退 full，不进行规则裁剪。
+    if refined_dir is None:
+        refined_dir = storage_refined_dir(root)
+    # 渲染模式：**默认 semantic**（模型选择逐字重建，不硬裁）；
+    # ``--no-semantic`` 显式回退 full（完整保留 P1 原文）。
     mode = (
         observation_view.VIEW_MODE_SEMANTIC
-        if getattr(args, "semantic", False)
+        if getattr(args, "semantic", True)
         else observation_view.VIEW_MODE_FULL
     )
+    # 只有重建 P2 时才用到旁挂；``--stage p3`` 不碰 refine，不该误报。
+    if stage in ("p2", "all"):
+        _warn_missing_sidecars(refined_dir, mode)
 
     if stage in ("p2", "all"):
         picked = [path.name for path, _reviewed in select_archives(root)]
@@ -3879,14 +3908,19 @@ def cmd_task_view(args: argparse.Namespace) -> int:
     overwrite = bool(args.overwrite)
     # 旧面默认**不重渲染**（owner 裁定 2026-11-10）——同 cmd_build。
     include_legacy = bool(getattr(args, "include_legacy", False))
-    # 精炼旁挂（方案 25）：``None`` = 不做精炼（默认，行为与今天逐字一致）。
+    from trajectory_pipeline.storage import refined_dir as storage_refined_dir
+
+    # 精炼旁挂：**默认接入流程**（同 cmd_build）。
     refined_dir = getattr(args, "refined_dir", None)
-    # 渲染模式（H-41 阶段 2）：同 cmd_build。
+    if refined_dir is None:
+        refined_dir = storage_refined_dir(root)
+    # 渲染模式（H-41 阶段 2）：**默认 semantic**，``--no-semantic`` 回退 full。
     mode = (
         observation_view.VIEW_MODE_SEMANTIC
-        if getattr(args, "semantic", False)
+        if getattr(args, "semantic", True)
         else observation_view.VIEW_MODE_FULL
     )
+    _warn_missing_sidecars(refined_dir, mode)
     if args.all:
         # 整批：**名单由 select_archives 定**（复核档优先）。直接 glob 会让
         # 同一条 run 出两份 T 视图，其中复核档那份的 run_id 被派生成
@@ -4064,7 +4098,13 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 elements=elem_cands, links=link_cands,
             ):
                 seen_keys.add(key)
-                would_call += 1
+                # 分段后一份候选可能发**多次**请求 ⇒ 计划数按真实段数算，
+                # 否则 ``--max-calls`` 会被悄悄低估（一段一请求）。
+                would_call += refine_refiner.estimate_calls(
+                    cand_body, limit,
+                    semantic=semantic,
+                    elements=elem_cands, links=link_cands,
+                )
     print(f"精炼计划：{len(plans)} 份存档，"
           f"约 {would_call} 次 LLM 请求"
           f"（候选集键去重后逐份算的）")
@@ -4105,6 +4145,10 @@ def cmd_refine(args: argparse.Namespace) -> int:
     skipped = 0
     discarded = 0
     retried = 0
+    #: **有分段失败的条目数**（安全回退：失败段整段保留，压缩率会降）。
+    #: 单独计数并印出来——「精炼成功但少压了几段」与「全段成功」在
+    #: 报表上不能长得一样。
+    chunk_fallbacks = 0
     budget_hit = False
     tally: Counter = Counter()
     #: **发过请求**的条目数（区分「压根没跑」与「跑了但没成」——H-39）。
@@ -4137,7 +4181,14 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 semantic=semantic,
                 elements=elem_cands, links=link_cands,
             ):
-                if max_calls and calls_used >= max_calls:
+                # 分段会把一次候选拆成多次请求 ⇒ 预算判据用**段数**，
+                # 不用「一次候选 = 一次请求」的旧口径。
+                est_calls = refine_refiner.estimate_calls(
+                    cand_body, limit,
+                    semantic=semantic,
+                    elements=elem_cands, links=link_cands,
+                )
+                if max_calls and calls_used + est_calls > max_calls:
                     budget_hit = True
                     break
                 outcome = refine_refiner.refine_body(
@@ -4150,7 +4201,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
                     semantic=semantic,
                 )
                 if outcome.call:
-                    calls_used += 1
+                    calls_used += int(outcome.call.get("chunks") or 1)
                     attempted += 1
                 if outcome.source == "failed":
                     failed_attempted += 1
@@ -4163,6 +4214,8 @@ def cmd_refine(args: argparse.Namespace) -> int:
                     semantic=semantic,
                 )
             local[outcome.source] += 1
+            if outcome.chunks_failed:
+                chunk_fallbacks += 1
             entries[key] = {
                 "selection_key": key,
                 # ⚠️ **正文哈希只是留痕**（不是索引键）：同一份正文可以
@@ -4186,6 +4239,11 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 "candidates_shown": outcome.candidates_shown,
                 "error": outcome.error,
                 "call": dict(outcome.call),
+                # 分段精炼统计（输入侧切分）：分段数 / 失败段数。
+                # 失败段按安全回退**整段保留**，所以「有些段失败」不等于
+                # 「这条没精炼」——两者要在旁挂里分得开。
+                "chunks_total": outcome.chunks_total,
+                "chunks_failed": outcome.chunks_failed,
                 # ⚠️ **逐条记协议版本**：渲染层靠它分「这条是三段协议
                 # 产出的」与「这条只选了正文」。老协议只有正文 ⇒ 语义
                 # 渲染不能用它选元素 ⇒ 整条回退全文。
@@ -4226,6 +4284,10 @@ def cmd_refine(args: argparse.Namespace) -> int:
     if discarded:
         print(f"  ⚠️ 另有 {discarded} 条**已算但没落盘**"
               f"（批次预算用尽时那份档案整份丢弃）——不在上面的落盘统计里")
+    if chunk_fallbacks:
+        print(f"  ⚠️ {chunk_fallbacks} 条**有分段失败**（安全回退：失败段整段"
+              f"保留原文，压缩率下降但不丢内容）——明细见旁挂 "
+              f"chunks_failed")
     if retried:
         print(f"  ↻ {retried} 条**预算用尽后换大预算重试**过"
               f"（建议把 TRAJECTORY_LLM_MAX_TOKENS 设成 "
@@ -5466,14 +5528,16 @@ def build_parser() -> argparse.ArgumentParser:
                          "P2 也是评估语料，默认不悄悄少数据；但 all 而两代"
                          "并存时会显式报「混批」。同口径批次用 pre_action")
     bd.add_argument("--refined-dir", default=None,
-                    help="**精炼旁挂目录**（方案 25）。给了就按存档名读"
-                         "旁挂，用模型选出的行重建正文；不给 = 不做精炼"
-                         "（默认，行为与不做精炼时逐字一致）")
-    bd.add_argument("--semantic", action="store_true",
-                    help="**语义渲染**（H-41 阶段 2）：正文 / 元素 / 链接"
-                         "**三段都由模型选**，渲染层按模型的选择逐字重建，"
-                         "**没有字数硬顶**。需要配 --refined-dir；"
-                         "精炼不可用时**整条回退完整原文**，不做规则裁剪")
+                    help="**精炼旁挂目录**（默认 output/pipeline/refined/）。"
+                         "按存档名读旁挂，用模型选出的行重建正文；"
+                         "读不到就**整条回退完整原文**（不裁剪）")
+    bd.add_argument("--semantic", dest="semantic", action="store_true",
+                    default=True,
+                    help="**语义渲染（默认开启）**：正文 / 元素 / 链接三段都由"
+                         "模型选，渲染层按模型的选择逐字重建，**没有字数硬顶**。"
+                         "旁挂不可用时**整条回退完整原文**，不做规则裁剪")
+    bd.add_argument("--no-semantic", dest="semantic", action="store_false",
+                    help="**关闭语义渲染**，回归 full（完整保留 P1 原文）")
     bd.set_defaults(func=cmd_build)
 
     tv = sub.add_parser(
@@ -5504,12 +5568,14 @@ def build_parser() -> argparse.ArgumentParser:
                     dest="backfill_from_filename", action="store_false",
                     help="显式关闭过渡期回填（缺字段就 skipped，不静默派生）")
     tv.add_argument("--refined-dir", default=None,
-                    help="**精炼旁挂目录**（方案 25）。给了就按存档名读"
-                         "旁挂，用模型选出的行重建正文；不给 = 不做精炼")
-    tv.add_argument("--semantic", action="store_true",
-                    help="**语义渲染**（H-41 阶段 2）：正文 / 元素 / 链接"
-                         "**三段都由模型选**，**没有字数硬顶**。需要配 "
-                         "--refined-dir；精炼不可用时**整条回退完整原文**")
+                    help="**精炼旁挂目录**（默认 output/pipeline/refined/）。"
+                         "读不到就**整条回退完整原文**（不裁剪）")
+    tv.add_argument("--semantic", dest="semantic", action="store_true",
+                    default=True,
+                    help="**语义渲染（默认开启）**：正文 / 元素 / 链接三段都由"
+                         "模型选，**没有字数硬顶**；旁挂不可用时整条回退原文")
+    tv.add_argument("--no-semantic", dest="semantic", action="store_false",
+                    help="**关闭语义渲染**，回归 full（完整保留 P1 原文）")
     tv.set_defaults(func=cmd_task_view)
 
     rf = sub.add_parser(

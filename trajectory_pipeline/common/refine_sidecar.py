@@ -260,7 +260,8 @@ def _normalize_entry(entry: Mapping[str, Any]) -> dict[str, Any] | None:
          "elements": [{"role": str, "name": str}],
          "links": [{"text": str, "href": str}],
          "dropped": int, "candidates": int, "candidates_shown": int,
-         "error": str, "call": dict, "protocol": str}
+         "error": str, "call": dict, "protocol": str,
+         "chunks_total": int, "chunks_failed": int}
 
     ⚠️ **坏条目一律跳过**——索引里的坏数据会被渲染侧逐项核对拦下，
     这里先滤一道是为了不让坏数据进热路径。
@@ -307,6 +308,10 @@ def _normalize_entry(entry: Mapping[str, Any]) -> dict[str, Any] | None:
         "error": str(entry.get("error") or ""),
         "call": dict(entry.get("call") or {}),
         "protocol": str(entry.get("protocol") or ""),
+        # 分段精炼统计（可选字段，缺省 = 单段）。**不升 schema 版本**：
+        # 老旁挂没有它们就是「单段」，语义完全一致。
+        "chunks_total": int(entry.get("chunks_total") or 1),
+        "chunks_failed": int(entry.get("chunks_failed") or 0),
     }
 
 

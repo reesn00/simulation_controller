@@ -36,6 +36,21 @@ class _FakeClient:
         return self.reply
 
 
+class _SeqClient(_FakeClient):
+    """按调用顺序逐条回话的假客户端（分段测试用）。
+
+    序列用完后返回 ``None``——「后面几段没回话」正是安全回退要覆盖的场景。
+    """
+
+    def __init__(self, replies: list[str | None]):
+        super().__init__()
+        self._replies = list(replies)
+
+    def chat(self, system: str, user: str, **kw) -> str | None:
+        self.calls.append((system, user))
+        return self._replies.pop(0) if self._replies else None
+
+
 class Test提示词口径:
     def test_提示词不许出现摘要类的词(self):
         """「总结 / 概括 / 提炼 / 摘要」会把模型从「选行」推向「写摘要」——
@@ -99,6 +114,16 @@ class Test解析:
         picked, err = refine_refiner.parse_selection("3,3,7", 20)
         assert err == ""
         assert picked == [3, 7]
+
+    def test_允许空选择时空串合法(self):
+        """分段精炼里「本段全是噪声、一个都不选」是正常结果（提示词第 6 条），
+        必须与「模型没回话」（``None``）区分开。"""
+        picked, err = refine_refiner.parse_selection("", 10, allow_empty=True)
+        assert picked == []
+        assert err == ""
+        picked, err = refine_refiner.parse_selection(None, 10, allow_empty=True)
+        assert picked == []
+        assert err
 
 
 class Test保真判据:
@@ -174,41 +199,110 @@ class Test精炼入口:
         模型**根本没看到**，却仍算在 ``dropped`` 里 ⇒ 账上写着「模型丢的」，
         实际是「我们自己没给它看」。两种结论在同一个数字里分不开。
 
-        现在的口径：**只有字符预算才裁**（字符数才映射 token），
-        而且**分两笔账**：``candidates`` 与 ``candidates_shown``。
+        现在的口径：**超预算就分段**，但每一条候选都会被展示
+        （``candidates_shown == candidates``），只是可能分在多次请求里。
         """
         body = "\n".join([f"第{i}行内容" for i in range(1, 400)])
         client = _FakeClient(reply="1")
         out = refine_refiner.refine_body(client, body, limit=20)
         assert out.source == "llm"
-        payload = client.calls[0][1]
-        assert payload.count("\n") >= 399, "399 行候选不该被行数上限砍掉"
+        shown_lines = sum(payload.count("\n") for _s, payload in client.calls)
+        assert shown_lines >= 399, "399 条候选都要被展示（可跨段）"
         assert out.candidates == 399
         assert out.candidates_shown == 399
+        assert out.chunks_total >= 1
 
-    def test_字符预算不足时fail_closed且不发请求(self):
+    def test_候选超预算时分段而不是fail_closed(self):
+        """原先「装不下就整条放弃」的 fail-closed 已由**分段**取代：
+        大页面切成多段逐段精炼，每段都完整展示给模型。"""
         body = "\n".join([f"第{i}行内容" for i in range(1, 20000)])
         client = _FakeClient(reply="1")
         out = refine_refiner.refine_body(client, body, limit=20)
-        assert out.source == "failed"
-        assert client.calls == []
+        assert out.source == "llm"
+        assert len(client.calls) > 1, "大候选应当分多段发请求"
         assert out.candidates == 19999
-        assert out.candidates_shown < out.candidates
-        assert "输入预算不足以覆盖全部候选" in out.error
+        assert out.candidates_shown == 19999
+        assert out.chunks_total == len(client.calls)
 
-    def test_动作目标无法让全部候选进预算时不发请求(self):
+    def test_动作目标只落在某段也要全局校验(self):
+        """``keep`` 只在最后一段：fake 每段只回 ``1`` ⇒ 目标没被选中
+        ⇒ 全局校验（合并之后）应报「操作目标没保住」，而不是按段误判。"""
         body = "\n".join([f"第{i}行内容" for i in range(1, 20000)])
         client = _FakeClient(reply="1")
-        out = refine_refiner.refine_body(client, body, keep=("第19999行内容",), limit=20)
-        assert client.calls == []
+        out = refine_refiner.refine_body(
+            client, body, keep=("第19999行内容",), limit=20,
+        )
+        assert len(client.calls) > 1, "分段后应当真的发了请求"
         assert out.source == "failed"
-        assert "输入预算不足以覆盖全部候选" in out.error
+        assert "操作目标" in out.error
 
     def test_需不需要精炼的判据与真调用一致(self):
         short = "短正文"
         assert refine_refiner.needs_refine(short, 320) is False
         long_body = "\n".join([f"第{i}行内容" for i in range(1, 200)])
         assert refine_refiner.needs_refine(long_body, 320) is True
+
+
+class Test分段精炼:
+    """分段安全回退：失败段整段保留、成功段用选择、全局校验一次。"""
+
+    @staticmethod
+    def _body(n: int = 400) -> str:
+        return "\n".join([f"第{i}行内容" for i in range(1, n)])
+
+    def test_小页仍走单段快路径(self):
+        body = "\n".join([f"第{i}行内容" for i in range(1, 50)])
+        client = _FakeClient(reply="1")
+        out = refine_refiner.refine_body(client, body, limit=20)
+        assert out.source == "llm"
+        assert out.chunks_total == 1
+        assert out.chunks_failed == 0
+        assert len(client.calls) == 1
+
+    def test_失败段整段保留其余段用选择(self):
+        # 399 行 → 两段（300 + 99）。第一段不回话 ⇒ 整段保留。
+        client = _SeqClient([None, "1"])
+        out = refine_refiner.refine_body(client, self._body(), limit=20)
+        assert out.source == "llm"
+        assert out.chunks_total == 2
+        assert out.chunks_failed == 1
+        # 300 行整段保留 + 第二段选 1 行
+        assert len(out.lines) == 301
+        assert "第1行内容" in out.lines
+        assert "第300行内容" in out.lines
+        # 第二段只选了段内第 1 项（第 301 行），第 399 行没被选
+        assert "第399行内容" not in out.lines
+        for line in out.lines:
+            assert line in self._body().splitlines(), "只能漏，不可能造"
+
+    def test_某段空输出是合法选择(self):
+        """提示词第 6 条：一个都不选时输出空字符串。这**不是**没回话。"""
+        client = _SeqClient(["", "1"])
+        out = refine_refiner.refine_body(client, self._body(), limit=20)
+        assert out.source == "llm"
+        assert out.chunks_failed == 0
+        assert len(out.lines) == 1
+
+    def test_全段失败整条作废(self):
+        client = _SeqClient([None, None])
+        out = refine_refiner.refine_body(client, self._body(), limit=20)
+        assert out.source == "failed"
+        assert out.chunks_failed == out.chunks_total
+        assert "全部分段失败" in out.error
+
+    def test_分段账合并记录(self):
+        client = _SeqClient([None, "1"])
+        out = refine_refiner.refine_body(client, self._body(), limit=20)
+        assert out.call.get("chunks") == 2
+        assert out.call.get("chunks_failed") == 1
+
+    def test_计划段数与真实调用数一致(self):
+        """``--max-calls`` 按真实段数预算 ⇒ 估计值必须等于实际调用数。"""
+        body = self._body()
+        est = refine_refiner.estimate_calls(body, semantic=True)
+        client = _FakeClient(reply="1")
+        out = refine_refiner.refine_body(client, body, limit=20)
+        assert est == out.chunks_total == len(client.calls)
 
 
 class Test旁挂:
