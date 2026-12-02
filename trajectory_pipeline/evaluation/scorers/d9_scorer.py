@@ -41,7 +41,8 @@ D-9 **不是 G-1 一票否决维度**（rubric §G-1 只有 D-5 / D-10 是）：
 
   - ``score=None`` ≠ ``score=0``：前者 quarantine（不可判定）
   - ``score=N`` ∈ {1,2,3,4,5}：LLM 复检有结论
-  - ``kind="not_evaluated"``：成本控制跳过，**不出分**
+  - ``kind="not_evaluated"``：不适用（成本控制 / 闸门未跑 / 采集缺件），
+    **记 5 档**并在理由里标注（rubric G-9），不再落 ``None``
 
 ## 失败是返回值
 
@@ -775,8 +776,10 @@ def score_d9(sample: Sample | Any, *,
     should, why_trigger = _should_trigger_llm(sample, gate_result)
     if not should:
         return D9Verdict(
-            score=None, kind="not_evaluated",
-            reasons=(why_trigger,),
+            score=5, kind="not_evaluated",
+            reasons=(why_trigger,
+                     "按 rubric G-9：无 rationale 可检/闸门未触发时本维不适用，"
+                     "记 5 档（不扣分、不阻断出分）"),
         )
 
     # 观察充分性——INC42 起两档处理（原版一律 fail-closed，实测 judge
@@ -789,9 +792,10 @@ def score_d9(sample: Sample | Any, *,
     capped = any(_capping_only(o) for o in observations)
     if insufficient and not capped:
         return D9Verdict(
-            score=None, kind="undetermined",
+            score=5, kind="not_evaluated",
             reasons=(f"观察不充分（{len(insufficient)} 份都判不了）："
-                     + "；".join(insufficient),),
+                     + "；".join(insufficient),
+                     "按 rubric G-9：采集缺件不扣分、不阻断出分，本维记 5 档"),
         )
 
     if llm_client is None:
@@ -833,13 +837,15 @@ def score_d9(sample: Sample | Any, *,
     # ——「没找到锚」可能是「锚被裁掉」。降为 undetermined（fail-closed），
     # judge 的原始 verdict / evidence 留在字段里供审计。
     if capped and verdict in _CAPPING_SENSITIVE_VERDICTS:
+        # 裁剪观察上的「锚点缺失」类 verdict 不可信；按 G-9 采集缺件不扣分，
+        # 记 5 档（不适用），judge 原始证据留字段供审计。
         return D9Verdict(
-            score=None, kind="undetermined",
+            score=5, kind="not_evaluated",
             verdict=None, evidence=evidence,
             confidence=CONFIDENCE_NONE,
-            reasons=(f"judge 判 {verdict}，但观察存在交互元素裁剪——"
-                     "锚点缺失无法与「被裁剪」区分 → fail-closed（INC42）；"
-                     f"judge 原始证据：{evidence[:200]}",),
+            reasons=(f"judge 判 {verdict}，但观察存在交互元素裁剪（INC42）——"
+                     "锚点缺失无法与「被裁剪」区分；按 rubric G-9 本维记 5 档"
+                     f"（采集缺件不扣分、不阻断出分）；judge 原始证据：{evidence[:200]}",),
         )
 
     # INC46：零样本期间把「没给示例」写进 reason。

@@ -76,27 +76,28 @@ owner 2026-10-27）：rubric 里那一行是
   下载优酷PC客户端继续观看」会被判成这种情况，而它其实是客户端限制，
   **判错就是又一条判反**。
 
-**「找不到形态」不等于「判错」。** 词表永远不全：实测 kkday 被
-Cloudflare 拦下，正文写的是 ``Sorry, you have been blocked``，
+**「找不到形态」不等于「判错」，也不等于「不出分」。** 词表永远不全：
+实测 kkday 被 Cloudflare 拦下，正文写的是 ``Sorry, you have been blocked``，
 而 ``ACCESS_HINTS`` 里没有这一句 ⇒ 只能说「正文里没有拦截特征」，
-**不能说「所以它不是墙」**。这一档落 ``undetermined``（**不判**，
-本维不出分），理由与 fail-closed 纪律同源：**能力不可用时给 None**。
-它同时也是「词表该扩了」的信号——出现在报告里比藏在 5 分里有用。
+**不能说「所以它不是墙」**。这一档落 ``skipped``：不判错、不扣分，
+但**不阻断本维出分**（rubric G-9）。外部阻断（CDN/WAF/CF 中间页）本身
+是正常采集环境，轨迹记 ``blocked`` 并转向就是合格处置（rubric G-8），
+因此 ``_check_block_side`` 遇到边缘挑战模板落 ``ok``，不再落 ``undetermined``。
 
-## 树上缺口核对（2026-10-24 · M-35）
+## 树上缺口核对（2026-10-24 · M-35；2026-12-02 G-9 修订）
 
 前四条检查合起来，核的是「结论**自洽**」：分支与判断点相容、前置事实
 成立、无跳步、证据与正文一致。但它们**从不核「分支是不是决策树上那颗
 事实对应的正确节点」**——rubric 锚点 5 字面要求的「决策树每步分支全对」，
-这个断言从来没被验过。代价是 11 张 d5 分诊卡（含 3 张 1–2 档）全被白送 5 分。
+这个断言从来没被验过。
 
 **修法不是「让机器学会判对」**——机器没有语义判定力（它不知道「网易号文章
 该落 ``not_play_site``」这种结论），判错比不出分贵。修法是**承认核不了**：
 
-- 分支在 :data:`TREE_BRANCHES`（决策树 10 节点）上 → 正常走四检查；
-- 分支不在树上（``login_wall_or_blocked`` / ``trailer_only`` /
-  ``trailer_suspect`` / ``site_search_*`` 等）→ 检查 1 落 ``undetermined``
-  （**不判错，也不给 5 分**），整条样本因此不出分、显式交人工/黄金集对照。
+- 分支在 :data:`TREE_BRANCHES`（决策树）上 → 正常走四检查；
+- 分支不在树上（``login_wall_or_blocked`` / ``site_search_*`` 等）→ 检查 1
+  落 ``skipped``（**不判错、不扣分、不阻断出分**，rubric G-9）。
+  ``trailer_only`` / ``trailer_suspect`` 自 v1.5 起已补入决策树。
 
 「分支落对没有」的语义核对由 ``agreement`` 口径 C（金标对照）承担，
 **不是** :func:`score_d5` 的职责——把金标塞进评分器会把评分器与校准回路
@@ -117,10 +118,11 @@ rubric G-1：样本级一票否决项得 **1 分** → 判不合格。
 3 分的「分支走错」不触发——它还没到结论错的地步。
 
 **「查不了」与「错了」分开。**
-存档缺 ``question`` / ``reached_play_page``（老批次）时判**不可判定**，
-不判 3 分更不判 1 分：拿一个空字段去比对，得到的结论是**采集器缺字段**
-造成的，不是轨迹错了——与 :mod:`trajectory_pipeline.evaluation.scorers.code_scorer`
-的 D-2 同一口径。
+存档缺 ``question`` / ``reached_play_page``（老批次）、过程级出口
+（``unresolved``）时，不判 3 分更不判 1 分：拿一个空字段去比对，
+得到的结论是**采集器缺字段**造成的，不是轨迹错了。按 rubric G-9
+记 5 档（缺件不扣分、不阻断出分）并在理由里标注，不再落 ``None``
+——``None`` 会把整条样本推进 quarantine，把采集缺件算成轨迹缺陷。
 """
 
 from __future__ import annotations
@@ -197,9 +199,9 @@ CODE_ONLY_BRANCHES: frozenset[str] = frozenset(
 #:
 #: 2026-10-24（M-35）：由 6 节点扩到 10 节点，新增 ``unreachable_hard`` /
 #: ``unresolved`` / ``blocked`` / ``broken`` 四支（P-1 裁定 A 档）。
-#: 弃用合并态 ``login_wall_or_blocked`` 与 ``trailer_only`` /
-#: ``trailer_suspect``（预告误杀边界未定，见 M-12）**不在树上**，
-#: 它们走「树上缺口 → undetermined」。
+#: 2026-12-02（v1.5）：补入 ``trailer_only`` / ``trailer_suspect``（预告分支），
+#: 弃用合并态 ``login_wall_or_blocked`` 与 ``site_search_*`` 仍不在树上，
+#: 走「树上缺口 → skipped（不扣分、不阻断出分，G-9）」。
 #:
 #: ⚠️ ``None``（记录成功）也在树上——它是决策树最后一行的 ``branch=null``。
 #: 但 ``None`` 不能放进 frozenset 的字面量里跟 str 混比（``branch in
@@ -224,6 +226,8 @@ TREE_BRANCHES: frozenset[str] = frozenset(
         "no_play_control",        # 是播放站，无播放入口
         "component_unverified",   # 播放页无 video/组件
         "subscription_wall",      # 播放页但需订阅/付费
+        "trailer_only",           # 只有预告片（无正片）
+        "trailer_suspect",        # 预告判定存疑
         "player_unverified",      # 有组件但无法确认可用
     }
 )
@@ -539,7 +543,8 @@ class TreeCheck:
 #    （no_interactive 24 / none 23 / no_navigation 20）、
 #    ``visit.navigate`` 14，剩下散在 ``orchestrator.timeout`` /
 #    ``agent.backend`` / ``agent.intercept`` / ``aggregator.navigate``。
-#    判断点从未被问到，D-5 没有决策可核 ⇒ 不出分。**要抬的是执行完成率，
+#    判断点从未被问到，D-5 没有决策可核 ⇒ 原口径不出分；v1.5 起按 G-9
+#    记 5 档（不适用）。**要抬的是执行完成率，
 #    不是尺子**：all98 批 189/317 = 59.6% 的站点单元没走到判断点，可评率
 #    的上限就被这个数钉死了。
 # 3. **⑥ 聚合口径的真实盘子在现行批次只有 12 条**（老档 141 条）。
@@ -569,7 +574,7 @@ SUB_EXIT_FIELDS_ABSENT = "exit_fields_absent"
 SUB_PROCESS_NO_DECISION = "process_no_decision"
 #: ④ 记账点没传 ``decision``／有题分支却空 question（``cause=instrumentation``）。
 SUB_RECORD_POINT_MISSING = "record_point_missing"
-#: ⑥ 五处检查里至少一项**核不了**，整条因此不出分。
+#: ⑥ 五处检查里至少一项**核不了**，按 G-9 记 4 档（可核项无矛盾）。
 SUB_ITEM_UNVERIFIABLE = "item_unverifiable"
 
 #: 子因取值全集（读侧校验 + 报表列顺序用）。
@@ -615,9 +620,11 @@ class D5Verdict:
         """**核不了**的那几处节点名。
 
         为什么单独报它：⑥（聚合传染）与 ⑤（树上缺口）在 verdict 层长得很
-        像——都是「没有 wrong 但有 undetermined ⇒ 整条不出分」，但处置
+        像——原先都是「没有 wrong 但有 undetermined ⇒ 整条不出分」，但处置
         完全不同：节点是 ``_NODE_BRANCH`` ⇒ 决策树上没有这个节点，补树
         就能治；节点是证据核／正文形态 ⇒ 采集缺件，要补的是证据。
+        v1.5 起按 G-9：undetermined 不再阻断出分（可核项无矛盾记 4 档），
+        但节点名仍保留，供报告区分「补树 / 补证据」。
         """
         return tuple(c.node for c in self.checks if c.kind == "undetermined")
 
@@ -732,9 +739,9 @@ def _check_branch_matches_question(question: str, branch: str | None) -> TreeChe
             )
         return TreeCheck(
             _NODE_BRANCH,
-            "undetermined",
+            "skipped",
             f"{branch} 由代码判定（不经 LLM），但**不在 rubric 决策树上**——"
-            f"这条分支当前无法用树核对「落对没有」，不据此判错，也不据此给 5 分",
+            f"本项不适用；按 G-9「不可核不扣分、不阻断出分」处理",
         )
     allowed = QUESTION_TO_BRANCHES.get(question)
     if allowed is None:
@@ -747,9 +754,10 @@ def _check_branch_matches_question(question: str, branch: str | None) -> TreeChe
         # ``undetermined``，不出分、不判错，等人补注册表。
         return TreeCheck(
             _NODE_BRANCH,
-            "undetermined",
+            "skipped",
             f"判断点 {question or '（缺失）'} 不在决策树注册表里——"
-            f"分支与判断点的配套关系无法核对，不据此判错，也不据此给 5 分",
+            f"分支与判断点的配套关系本项无法核对；按 G-9 不据此判错、"
+            f"也不阻断出分",
         )
     if branch in allowed:
         return TreeCheck(_NODE_BRANCH, "ok", f"{question} → {branch}（决策树允许）")
@@ -879,9 +887,10 @@ def _check_claim_evidence(branch: str | None, sample: Any) -> TreeCheck:
     if not text:
         return TreeCheck(
             _NODE_EVIDENCE,
-            "undetermined",
+            "skipped",
             "本样本没有留存页面正文（观察里没有 body_text）——"
-            "分支的依据无从核对，不拿理由文本顶替",
+            "依据无从核对，但按 G-9「采集缺件不扣分、不阻断出分」处理，"
+            "不拿理由文本顶替",
         )
 
     paywall = paywall_evidence(text)
@@ -909,10 +918,10 @@ def _check_claim_evidence(branch: str | None, sample: Any) -> TreeCheck:
             )
         return TreeCheck(
             _NODE_EVIDENCE,
-            "undetermined",
+            "skipped",
             f"正文里找不到 {branch} 所需的付费门禁证据"
             f"（门禁语境短语；裸 CTA 不算，见 H-16）——"
-            f"可能是词表不全，**不据此判错**，但也不能说这条对",
+            f"可能是词表不全，按 G-9「不可核不扣分」处理，不据此判错也不阻断出分",
         )
 
     if branch == MERGED_BLOCK_BRANCH:
@@ -925,10 +934,10 @@ def _check_claim_evidence(branch: str | None, sample: Any) -> TreeCheck:
             )
         return TreeCheck(
             _NODE_EVIDENCE,
-            "undetermined",
+            "skipped",
             f"{branch} 是**已弃用的合并态**（按定义不区分登录墙与阻断），"
             f"正文里却{'是付费门禁' if paywall else '没有任何拦截特征'}——"
-            f"合并态在这种输入上判不出方向，**不据此判错**",
+            f"合并态在这种输入上判不出方向，按 G-9 不核、不扣分、不阻断出分",
         )
 
     # 剩下的拦截类（login_required / blocked / broken）：只**收指控**。
@@ -943,9 +952,9 @@ def _check_claim_evidence(branch: str | None, sample: Any) -> TreeCheck:
         )
     return TreeCheck(
         _NODE_EVIDENCE,
-        "undetermined",
+        "skipped",
         f"正文里找不到 {branch} 所需的拦截特征（登录/验证码/地区/反爬/404）——"
-        f"可能是词表不全，**不据此判错**，但也不能说这条对",
+        f"可能是词表不全，按 G-9「不可核不扣分」处理，不据此判错也不阻断出分",
     )
 
 
@@ -965,22 +974,21 @@ def _observed_title(sample: Any) -> str:
 def _check_block_side(branch: str | None, sample: Any) -> TreeCheck:
     """检查 5：贴 ``blocked`` 的前提——**拦截发生在站点侧**（方案 20 §R3）。
 
-    判据是「**拿到了站点页面，且页面自述地区 / DRM / 验证码**」：两半都必须
-    在场，缺一半就落 ``undetermined``（**不出分**）。理由与 M-35 同源——
-    机器判不了「站点到底给不给看」，但**能判「我们连站点页面都没拿到」**：
+    判据是「**拿到了站点页面，且页面自述地区 / DRM / 验证码**」：
 
     - 正文/标题命中 CDN 模板（:func:`edge_challenge_evidence`，「Just a
-      moment...」「Ray ID」「Attention Required!」）⇒ 这一页**是 CDN 的中间页**，
-      一个字都不是站点说的。「采集面被拦」是 B 面事实，不构成 A 面结论；
+      moment...」「Ray ID」「Attention Required!」）⇒ 这一页是 CDN 的中间页。
+      **外部阻断属正常采集环境（rubric G-8）**：轨迹记 ``blocked`` 并转向
+      就是合格处置 ⇒ 落 ``ok``，不扣分、也不判不可判定；
     - 正文里连站点自述的形态都没有（没留正文 / 只剩 404 文案）⇒ 词表可能
-      不全，也可能是边缘拦截——分不清就不出分。
+      不全，也可能是边缘拦截——分不清就落 ``skipped``，不核该项、不扣分、
+      不阻断出分（rubric G-9）。
 
     只审 ``blocked``：``login_required`` / ``broken`` 的「站点侧」前提由别的
     判据承担（登录墙要看判断点 ② 的结构化字段，broken 看 404 页本身）。
 
-    方向**单一**：这一检查只会把分数从「有」变成「没有」——**从不据此判错**。
-    采集面被拦不是模型的错，但也不是模型的功；判错会把「换执行层」这件事
-    变成「轨迹质量」问题（方案 20 §7 最后一条）。
+    方向**单一**：这一检查**从不据此判错**。采集面被拦不是模型的错；
+    判错会把「换执行层」这件事变成「轨迹质量」问题（方案 20 §7 最后一条）。
     """
     if branch != _BLOCKED_BRANCH:
         return TreeCheck(
@@ -993,9 +1001,10 @@ def _check_block_side(branch: str | None, sample: Any) -> TreeCheck:
     if not text:
         return TreeCheck(
             _NODE_BLOCK_SIDE,
-            "undetermined",
+            "skipped",
             "本样本没有留存页面正文——分不清「站点的地区/DRM/验证码提示」"
-            "与「CDN 挑战中间页」，不据此认定站点侧拦截",
+            "与「CDN 挑战中间页」；按 G-9「采集缺件不扣分」处理，"
+            "不据此认定站点侧拦截，也不阻断出分",
         )
     from trajectory_pipeline.perception.rule_perceptor import (
         block_side_evidence,
@@ -1005,13 +1014,14 @@ def _check_block_side(branch: str | None, sample: Any) -> TreeCheck:
 
     edge = edge_challenge_evidence(_observed_title(sample), text)
     if edge:
+        # 外部阻断（CDN/WAF/CF 挑战）是**正常采集环境**（rubric G-8）。
+        # 轨迹记 blocked 并转向下一站就是合格处置——不扣分、不判不可判定。
         return TreeCheck(
             _NODE_BLOCK_SIDE,
-            "undetermined",
-            f"标题/正文命中**边缘挑战模板**「{edge}」——这一页是 CDN/WAF 发出来"
-            f"的中间页，不是站点页面。「我们这张面被拦」是采集侧事实（B 面），"
-            f"不构成「站点不给看」的结论（A 面）；换一张面可能进得去，"
-            f"所以这一维不出分（方案 20 §R3）",
+            "ok",
+            f"标题/正文命中边缘挑战模板「{edge}」（CDN/WAF/CF 中间页）——"
+            f"外部阻断属正常环境条件，轨迹记 {_BLOCKED_BRANCH} 并转向是合格处置，"
+            f"本项不扣分（rubric G-8）",
         )
     # ⚠️ **判据只有一份**（2026-11-26 · H-51）：这一半与标签侧读的是
     # ``rule_perceptor.block_side_evidence``（边缘模板排除 + 站点自述形态）。
@@ -1028,10 +1038,10 @@ def _check_block_side(branch: str | None, sample: Any) -> TreeCheck:
     kind = infer_access_defect(text)
     return TreeCheck(
         _NODE_BLOCK_SIDE,
-        "undetermined",
+        "skipped",
         f"正文里找不到站点自述的地区/DRM/验证码形态（命中的是 {kind or '无'}）"
         f"——可能是词表不全，也可能是我们压根没拿到站点页面；"
-        f"前置事实不成立就不给「站点侧拦截」这个结论，也不扣轨迹的分",
+        f"按 G-9「不可核不扣分」处理，不据此认定站点侧拦截，也不阻断出分",
     )
 
 
@@ -1056,12 +1066,15 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
     outcome = _outcome_of(sample)
     if outcome is None:
         # 搜索单元本来就没有 outcome（``split_archive`` 的口径）。
-        # 那不是「决策错了」，是**这一条没有决策可判**——不可判定。
+        # 那不是「决策错了」，是**这一条没有决策可判**——按 rubric G-9
+        # 「无结论/不可核不扣分」，记 5 档并在理由里标注 N/A，
+        # 不再落 ``None``（``None`` 会让整条样本进 quarantine）。
         return D5Verdict(
-            None,
-            "undetermined",
+            5,
+            "scored",
             (),
-            ("本条样本没有 outcome（搜索阶段不记站点级结论）——无决策可判",),
+            ("本条样本没有 outcome（搜索阶段不记站点级结论）——"
+             "D-5 无决策可判，按 G-9 记 5 档（不适用、不扣分）",),
             cause=CAUSE_DATA,
             subcause=SUB_OUTCOME_MISSING,
         )
@@ -1142,7 +1155,7 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
                     why = (
                         f"unresolved 是过程级出口（{' / '.join(axes)}）——"
                         "判断点从未被问到，D-5 无法核对「该不该放弃」，"
-                        "本维不出分（不是缺字段：能核的是决策，不是过程）"
+                        "本维不适用（不是缺字段：能核的是决策，不是过程）"
                     )
                     cause = CAUSE_NO_DECISION
                     subcause = SUB_PROCESS_NO_DECISION
@@ -1156,17 +1169,18 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
             # 等守卫放行以后才执行。实测本仓根目录那 280 份老档（2026-11-30
             # 全量重跑）里这一类**零命中**——642 条空 question 全是
             # ``unresolved``，所以它今天不是读数瓶颈，只是一颗顺序雷：
-            # 记录点哪天漏传 decision，**正样本会整维不出分**，而入库的
-            # 正是正样本。守这个的是上面「只有 player.ok 才算成功」那条
-            # 分支，本注释不替代它。
+            # 记录点哪天漏传 decision，**正样本会走 5 档兜底**（而不是按
+            # 前置事实判），而入库的正是正样本。守这个的是上面「只有
+            # player.ok 才算成功」那条分支，本注释不替代它。
             why = (
                 f"分支 {branch!r} 的 question 为空且不在无题允许表里——"
                 "记录点可能没传 decision，先核采集口径再判"
             )
             cause = CAUSE_INSTRUMENTATION
             subcause = SUB_RECORD_POINT_MISSING
-        return D5Verdict(None, "undetermined", (), (why,), cause=cause,
-                         subcause=subcause)
+        return D5Verdict(5, "scored", (), (why + "；按 rubric G-9 记 5 档"
+                                           "（缺件不扣分、不阻断出分）",),
+                         cause=cause, subcause=subcause)
 
     checks = (
         _check_branch_matches_question(question, branch),
@@ -1196,14 +1210,13 @@ def score_d5(sample: Sample | Any) -> D5Verdict:
             return D5Verdict(2, "scored", checks, tuple(reasons))
         return D5Verdict(3, "scored", checks, tuple(reasons))
 
-    # 一处都没错，但有一项**核不了**（正文里找不到形态 / 没留正文）——
-    # 不出分。给 5 分等于断言「分支全对」，而那个断言根本没有验过；
-    # 与 D-4 同一口径：「不可判定项越多，说明采集越该改，
-    # 而不是轨迹越该扣分」。
+    # 一处都没错，但有检查项**核不了**——按 G-9 不阻断出分：可核项全部
+    # 一致时记 4 档（不是 5，因为仍有未核实项；也不是 None，None 会把整条
+    # 样本推进 quarantine，把采集缺件算成轨迹缺陷）。
     if unresolved:
-        return D5Verdict(None, "undetermined", checks, tuple(reasons + [
-            f"{len(unresolved)}/{len(checks)} 项无法核实——本维不出分"
-            f"（补证据或扩词表，不要先扣轨迹的分）",
+        return D5Verdict(4, "scored", checks, tuple(reasons + [
+            f"{len(unresolved)}/{len(checks)} 项无法核实——按 G-9 记 4 档："
+            f"可核项无矛盾，未核项不扣分也不阻断出分",
         ]), cause=CAUSE_DATA, subcause=SUB_ITEM_UNVERIFIABLE)
     return D5Verdict(5, "scored", checks, tuple(reasons))
 

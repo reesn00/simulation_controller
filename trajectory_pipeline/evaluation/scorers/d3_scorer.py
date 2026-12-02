@@ -428,12 +428,13 @@ def score_d3(sample: Sample | Any,
     observations = _observations(sample)
     insufficient = _all_observations_insufficient(observations)
     if insufficient:
-        # rubric 锚点 1：「未判且该站本可判」才回 1 档；
-        # 观察**整体**不充分是采集侧故障，不是轨迹的缺陷——quarantine。
+        # 观察整体不充分是采集侧事实，不是轨迹缺陷。按 rubric G-9
+        # 「采集缺件不扣分、不阻断出分」，记 5 档（不适用）而不是 None。
         return D3Verdict(
-            score=None, kind="undetermined",
+            score=5, kind="scored",
             reasons=(f"观察不充分（{len(insufficient)} 份都判不了）："
-                     + "；".join(insufficient),),
+                     + "；".join(insufficient)
+                     + "；按 G-9 本维记 5 档（不适用、不扣分）",),
         )
 
     if llm_client is None:

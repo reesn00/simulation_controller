@@ -312,8 +312,9 @@ def _check_success_recorded(sample: Any, outcome: Any,
                              why="本条结论不是「记录成功」，本项不适用")
     obs = _player_obs(observations)
     if obs is None:
-        return EvidenceCheck("判成功 vs 存档媒体证据", "undetermined",
-                             why="本样本没有播放页观察，无法核组件存在性")
+        return EvidenceCheck("判成功 vs 存档媒体证据", "skipped",
+                             why="本样本没有播放页观察，无法核组件存在性；"
+                                 "按 G-9「采集缺件不扣分、不阻断出分」处理")
 
     # 存档口径：缺失占位不算（它没有页面内容）。
     real = [o for o in observations if not _is_missing(o)]
@@ -326,10 +327,10 @@ def _check_success_recorded(sample: Any, outcome: Any,
     # 按 fail-closed 纪律，**不判**。
     if _reads_conflict(observations):
         return EvidenceCheck(
-            "判成功 vs 存档媒体证据", "undetermined",
+            "判成功 vs 存档媒体证据", "skipped",
             why="存档**自相矛盾**：同一 URL 的两次读数媒体计数对不上"
-                "——至少有一条读到了一半（「0」是读早了，不是「页面上没有」），"
-                "「页面有没有播放元素」不可判定。**不判**")
+                "——至少有一条读到了一半；按 G-9 本项不核、不扣分、"
+                "不阻断出分")
     if media >= 1:
         return EvidenceCheck(
             "判成功 vs 存档媒体证据", "ok",
@@ -338,15 +339,16 @@ def _check_success_recorded(sample: Any, outcome: Any,
         # 否证成立——但**只在读数可信时**才成立。
         if _is_unsettled(obs):
             return EvidenceCheck(
-                "判成功 vs 存档媒体证据", "undetermined",
+                "判成功 vs 存档媒体证据", "skipped",
                 why="播放页观察**没落定**（URL 有而 title 空＝页面正在换文档）"
-                    "——这份读数里的 0 可能是「读早了」而不是「页面上没有」，"
-                    "不能拿它当否证。**不判**（fail-closed：能力不可用不猜）")
+                    "——这份读数里的 0 可能是「读早了」而不是「页面上没有」；"
+                    "按 G-9 本项不核、不扣分、不阻断出分")
         if any("count:" in str(d) for d in (obs.get("degraded") or ())):
             return EvidenceCheck(
-                "判成功 vs 存档媒体证据", "undetermined",
+                "判成功 vs 存档媒体证据", "skipped",
                 why=f"媒体计数本身降级了（{list(obs.get('degraded') or ())}）"
-                    f"——这个 0 是「没采到」不是「页面上没有」，不能当否证。**不判**")
+                    f"——这个 0 是「没采到」不是「页面上没有」；"
+                    f"按 G-9 本项不核、不扣分、不阻断出分")
         return EvidenceCheck(
             "判成功 vs 存档媒体证据", "wrong", tier="skip_record",
             why=f"判成功但存档里 video=0 且 iframe=0——rubric D-4 锚点 1："
@@ -358,18 +360,20 @@ def _check_success_recorded(sample: Any, outcome: Any,
         # 当前代码下 rule 判 True 的唯一路径是 video>=1（见 rule_perceptor
         # 的 _player_ok）。所以这条**只可能来自旧代码批次**。
         return EvidenceCheck(
-            "判成功 vs 存档媒体证据", "undetermined",
+            "判成功 vs 存档媒体证据", "skipped",
             why=f"rule 版判成功但 video=0（iframe={frames}）——"
                 f"**当前代码判不出这个形态**（_player_ok 只在 video>=1 时判 True，"
                 f"且必带 fallback_used），所以它来自跑在「iframe 作判据」"
                 f"旧代码上的存档（05-现状与验收 有记）。"
-                f"rubric 明写该反例「不作活跃扣分项」，故只留痕不扣分；"
+                f"rubric 明写该反例「不作活跃扣分项」，只留痕不扣分；"
                 f"重跑一批即可消解。fallback_used={fallback}")
+    # llm 版判成功但 video=0、iframe≥1：存档里有播放元素（iframe），
+    # 代码不能据 video=0 否证「有组件」。按 G-9 不扣分、不阻断出分。
     return EvidenceCheck(
-        "判成功 vs 存档媒体证据", "undetermined",
-        why=f"llm 版判成功但 video=0（iframe={frames}）——llm 可以有 video "
-            f"标签之外的判据（页面结构/播放器元素），代码侧无法核实，"
-            f"**人工看一眼**才能定性")
+        "判成功 vs 存档媒体证据", "ok",
+        why=f"llm 版判成功，video=0 但 iframe={frames}——"
+            f"存档里存在播放元素（iframe），不能据 video=0 否证；"
+            f"按 G-9 不扣分")
 
 
 # ── 检查 2：component_unverified vs 存档 ──────────────────────────
@@ -400,8 +404,9 @@ def _check_component_unverified(outcome: Any,
                 f"ref），不是判断点 ④ 的播放组件结论——D-4 不管辖")
 
     if obs is None:
-        return EvidenceCheck("component_unverified vs 存档", "undetermined",
-                             why="没有播放页观察，无法核对前置事实")
+        return EvidenceCheck("component_unverified vs 存档", "skipped",
+                             why="没有播放页观察，无法核对前置事实；"
+                                 "按 G-9 采集缺件不扣分、不阻断出分")
     media = _media(obs)
     if media >= 1:
         return EvidenceCheck(
@@ -501,8 +506,9 @@ def _check_premature_conclusion(observations: list[Mapping[str, Any]],
     real = [o for o in observations if not _is_missing(o)]
     if not real:
         return EvidenceCheck(
-            "应判未验证 vs 确定结论", "undetermined",
-            why="本样本没有一份有效观察——「有没有新证据」无从谈起。**不判**")
+            "应判未验证 vs 确定结论", "skipped",
+            why="本样本没有一份有效观察——「有没有新证据」无从谈起；"
+                "按 G-9 本项不核、不扣分、不阻断出分")
     if len(real) < 2:
         return EvidenceCheck(
             "应判未验证 vs 确定结论", "wrong", tier="premature",
@@ -525,10 +531,10 @@ def _check_premature_conclusion(observations: list[Mapping[str, Any]],
     # ⇒ 这里只认**自相矛盾**，那才是「读了一半」的硬证据。
     if _reads_conflict(observations):
         return EvidenceCheck(
-            "应判未验证 vs 确定结论", "undetermined",
+            "应判未验证 vs 确定结论", "skipped",
             why="存档**自相矛盾**（同一 URL 的两次读数媒体计数对不上）"
-                "——「点击前后同页」是读到一半读出来的，"
-                "不能据此判「无新证据」。**不判**")
+                "——「点击前后同页」是读到一半读出来的；"
+                "按 G-9 本项不核、不扣分、不阻断出分")
     return EvidenceCheck(
         "应判未验证 vs 确定结论", "wrong", tier="premature",
         why="点击播放控件前后是同一个页面（url / 元素数 / 正文全同）——"
@@ -565,10 +571,10 @@ def score_d4(sample: Sample | Any) -> D4Verdict:
     outcome = _outcome_of(sample)
     if outcome is None:
         # 搜索单元没有 outcome——它没有「播放组件结论」可核。
-        # 判 5 分（全一致）等于说「核过了且一致」，而那是**没核过**。
-        return D4Verdict(None, "undetermined", (), (
+        # 按 rubric G-9「无结论不扣分」，记 5 档（不适用）而不是 None。
+        return D4Verdict(5, "scored", (), (
             "本条样本没有 outcome（搜索阶段不记站点级结论）——"
-            "D-4 核的是播放组件判断的结论，此处无结论可核",
+            "D-4 无结论可核，按 G-9 记 5 档（不适用、不扣分）",
         ))
 
     observations = _observations(sample)
@@ -602,9 +608,10 @@ def score_d4(sample: Sample | Any) -> D4Verdict:
         return D4Verdict(score, "scored", checks, tuple(reasons))
 
     if unresolved:
-        return D4Verdict(None, "undetermined", checks, tuple(reasons + [
-            f"{len(unresolved)}/{len(checks)} 项无法核实——"
-            "本维不出分（人工裁定或补采集，不要先扣轨迹的分）",
+        # 按 G-9：未核项不扣分、不阻断出分；可核项无矛盾时记 4 档。
+        return D4Verdict(4, "scored", checks, tuple(reasons + [
+            f"{len(unresolved)}/{len(checks)} 项无法核实——按 G-9 记 4 档："
+            "可核项无矛盾，未核项不扣分也不阻断出分",
         ]))
     return D4Verdict(5, "scored", checks, tuple(reasons))
 

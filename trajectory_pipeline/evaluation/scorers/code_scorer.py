@@ -343,7 +343,8 @@ def screen_d2(sample: Sample | Any) -> D2Screen:
             return D2Screen(
                 "undetermined", task, tuple(steps), (),
                 (f"第 {source_i + 1} 步（{_attr(action, 'tool', '')}）：{why}——"
-                 "缺观察是采集事实残缺，不是轨迹不连贯；本条不出分",),
+                 "缺观察是采集事实残缺，不是轨迹不连贯；"
+                 "按 G-9 记 5 档（不适用、不扣分）",),
             )
         assert obs is not None  # _obs_unusable 已排除 None
         steps.append(StepDigest(
@@ -604,8 +605,12 @@ def score_d2(
     screen = screen_d2(sample)
     if screen.kind == "undetermined":
         # 数据侧缺事实（缺观察 / 无模型动作）⇒ 与后端无关。
+        # 按 rubric G-9「采集缺件/无可判对象不扣分、不阻断出分」，
+        # 记 5 档（不适用）而不是 None。
         return D2Verdict(
-            None, "undetermined", (), (), screen.reasons, CAUSE_DATA,
+            5, "scored", (), (), screen.reasons + (
+                "按 rubric G-9：本维无可判动作链，记 5 档（不适用、不扣分）",
+            ), CAUSE_DATA,
         )
 
     if llm_client is None:

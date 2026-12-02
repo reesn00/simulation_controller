@@ -142,8 +142,7 @@ def _check_site_url(outcome: Any) -> FieldCheck:
             "site_url", "undetermined",
             f"老存档的 outcome 没有 site_url 这个键（字段 2026-10-10 才补），"
             f"当前用 outcome.url 顶替：{fallback[:40]}——"
-            f"「站点 URL 与播放页 URL 分离」这条 rubric 要点无法核对，"
-            f"先重跑一批再判",
+            f"本项核不了；按 G-9 记 4 档（可核字段无矛盾，未核项不扣分）",
         )
     fallback = str(_get(outcome, "url", "") or "")
     if fallback:
@@ -176,7 +175,7 @@ def _check_play_page_url(outcome: Any) -> FieldCheck:
         return FieldCheck(
             "play_page_url", "undetermined",
             "老存档的 outcome 没有 play_page_url 这个键（字段 2026-10-10 才补）"
-            "——无法判断当时有没有落盘，先重跑一批再判",
+            "——本项核不了；按 G-9 记 4 档（可核字段无矛盾，未核项不扣分）",
         )
     # 到了播放页、键也在、但值为空 = 真缺失。
     return FieldCheck(
@@ -198,7 +197,10 @@ def _check_title(sample: Any, observations: list[Mapping[str, Any]]) -> FieldChe
         return FieldCheck("title", "missing", "没有 title（目标内容标识）")
 
     if not observations:
-        return FieldCheck("title", "undetermined", "本样本没有观察，无法核对与片名的一致性")
+        return FieldCheck(
+            "title", "undetermined",
+            "本样本没有观察，无法核对与片名的一致性；"
+            "按 G-9 记 4 档（未核项不扣分）")
 
     # 正文里出现了片名（去掉引号与书名号这类包装）即视为一致。
     needle = title.strip("《》〈〉\"'")
@@ -216,12 +218,13 @@ def _check_title(sample: Any, observations: list[Mapping[str, Any]]) -> FieldChe
     if not bodies:
         return FieldCheck(
             "title", "undetermined",
-            "所有观察都没有正文，片名一致性无从核查（采集降级）")
+            "所有观察都没有正文，片名一致性无从核查（采集降级）；"
+            "按 G-9 记 4 档（未核项不扣分）")
     return FieldCheck(
         "title", "undetermined",
         f"片名「{title}」在 {len(bodies)} 条观察的正文里都检索不到——"
-        f"可能是值不符，也可能是站点页正文压根没提片名，"
-        f"**两者在存档里同形**，需人工看一眼",
+        f"可能是值不符，也可能是站点页正文压根没提片名，两者在存档里同形；"
+        f"按 G-9 不据此判「值不符」，记 4 档（未核项不扣分）",
     )
 
 
@@ -267,11 +270,10 @@ def score_d6(sample: Sample | Any) -> D6Verdict:
     outcome = _outcome_of(sample)
     if outcome is None:
         # 搜索单元本来就没有 outcome——它没「记录」可核。
-        # 判 2 分（缺 ≥2 必填）是把「这一条不适用」当成「这一条不合格」，
-        # 而 D-5 早就处理过同一件事（判 undetermined）。
-        return D6Verdict(None, "undetermined", (), (
+        # 按 rubric G-9「无记录不扣分」，记 5 档（不适用）而不是 None。
+        return D6Verdict(5, "scored", (), (
             "本条样本没有 outcome（搜索阶段不记站点级结论）——"
-            "D-6 核的是「记录」的字段完整性，此处无记录可核",
+            "D-6 无记录可核，按 G-9 记 5 档（不适用、不扣分）",
         ))
 
     observations = _observations(sample)
@@ -298,13 +300,12 @@ def score_d6(sample: Sample | Any) -> D6Verdict:
     if len(missing) == 1:
         return D6Verdict(3, "scored", fields, tuple(reasons))
 
-    # 一个必填都不缺。**仍可能有不可判定项**——那不是「不齐」，
-    # 是「齐但有两项没法核」。两者后续动作不同：前者补数据，
-    # 后者改采集口径。所以不出 5 分。
+    # 一个必填都不缺。**仍可能有不可核项**——按 G-9 不阻断出分：
+    # 可核字段无矛盾时记 4 档（有未核项），未核项不扣分。
     if unresolved:
-        return D6Verdict(None, "undetermined", fields, tuple(reasons + [
-            f"{len(unresolved)}/{len(fields)} 个必填项不可核——"
-            "本维不出分（先修采集，不要先扣轨迹的分）",
+        return D6Verdict(4, "scored", fields, tuple(reasons + [
+            f"{len(unresolved)}/{len(fields)} 个必填项不可核——按 G-9 记 4 档："
+            "可核字段无矛盾，未核项不扣分也不阻断出分",
         ]))
     return D6Verdict(5, "scored", fields, tuple(reasons))
 
