@@ -12,7 +12,10 @@
 
 from __future__ import annotations
 
-from trajectory_pipeline.executor.branches import NON_SAMPLE_BRANCHES
+from trajectory_pipeline.executor.branches import (
+    COLLECTION_SIDE_BRANCHES,
+    NON_SAMPLE_BRANCHES,
+)
 
 
 def is_non_sample_branch(branch: str | None) -> bool:
@@ -26,4 +29,19 @@ def is_non_sample_branch(branch: str | None) -> bool:
     return branch in NON_SAMPLE_BRANCHES
 
 
-__all__ = ["is_non_sample_branch", "NON_SAMPLE_BRANCHES"]
+def is_collection_side_branch(branch: str | None) -> bool:
+    """分支是不是「这次没看到」的采集侧事实（如 ``blocked``）。
+
+    v1.5 起 D-5 对 ``blocked`` 按 G-8 正常记 5 档（外部阻断属正常环境），
+    四维可能全 5；但 ``blocked`` 没有验证「站点能不能看」，不能因此进
+    positive。真源同样是执行层 :data:`COLLECTION_SIDE_BRANCHES`。
+    """
+    return branch in COLLECTION_SIDE_BRANCHES
+
+
+__all__ = [
+    "is_non_sample_branch",
+    "is_collection_side_branch",
+    "NON_SAMPLE_BRANCHES",
+    "COLLECTION_SIDE_BRANCHES",
+]

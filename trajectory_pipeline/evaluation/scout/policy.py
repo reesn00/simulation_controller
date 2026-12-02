@@ -13,7 +13,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from trajectory_pipeline.evaluation._non_sample_branches import is_non_sample_branch
+from trajectory_pipeline.evaluation._non_sample_branches import (
+    is_collection_side_branch,
+    is_non_sample_branch,
+)
 from trajectory_pipeline.evaluation.scout.types import ScoutRecord
 
 #: 负例分流的分数阈值。任一维 ≤ 该值 → ``negative``,并打
@@ -59,6 +62,12 @@ def classify(rec: ScoutRecord) -> ClassifyResult:
     # 而不是「验证通过」。真源在执行层 NON_SAMPLE_BRANCHES，经 evaluation
     # 包内私有镜像引用（scout 不 import executor，契约 test_scout_contract 盯着）。
     if is_non_sample_branch(rec.get("outcome_branch")):
+        return "quarantine"
+
+    # 采集侧事实（v1.5）：``blocked`` 在 D-5 按 G-8 正常记 5，但「我们这次
+    # 没看到」不等于「验证通过」。不并进 NON_SAMPLE_BRANCHES（那张表的
+    # 语义是「没判出来」），单独镜像执行层 COLLECTION_SIDE_BRANCHES。
+    if is_collection_side_branch(rec.get("outcome_branch")):
         return "quarantine"
 
     return "positive"
