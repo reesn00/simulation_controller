@@ -113,10 +113,12 @@ class Test管辖范围:
                     observations=[_obs(url="https://x.test/movie")])
         assert score_d4(s).score == 5
 
-    def test_搜索单元判不可判定(self):
-        """没有 outcome 就没核过，判 5 分是「没查」渲染成「查过了」。"""
+    def test_搜索单元记不适用5档(self):
+        """没有 outcome 就没核过；按 rubric G-9 记 5 档（不适用），
+        不再落 None 把整条样本推进 quarantine。"""
         v = score_d4(_dict_sample(None))
-        assert v.score is None and v.kind == "undetermined"
+        assert v.score == 5 and v.kind == "scored"
+        assert any("G-9" in r for r in v.reasons)
 
 
 # ── 2. 判据：点击前后是否换页 ─────────────────────────────────────
@@ -219,7 +221,7 @@ class TestIframe不作判据:
         v = score_d4(_sample(_out(None), observations=_changed_pair(
             video=0, iframe=15)))
         f = next(c for c in v.checks if "媒体证据" in c.name)
-        assert f.kind == "undetermined", "只凭 iframe 不该肯定「有组件」"
+        assert f.kind == "ok", "iframe 是存档里的播放元素，不能据 video=0 否证"
         assert f.tier == "", "iframe 反例不该被记为误判（rubric：不作扣分项）"
 
     def test_video大于0才判成立(self):
@@ -234,15 +236,16 @@ class TestIframe不作判据:
         v = score_d4(_sample(_out(None, source="llm"), observations=obs))
         assert v.score == 1
 
-    def test_rule判成功但video为0判不可判定(self):
+    def test_rule判成功但video为0记不适用(self):
         """**当前代码判不出这个形态**（``_player_ok`` 只在 video>=1 时判 True），
-        所以它来自旧代码批次。按 rubric「不作活跃扣分项」只留痕。"""
+        所以它来自旧代码批次。按 rubric「不作活跃扣分项」只留痕，
+        本项落 ``skipped``（G-9 不扣分、不阻断出分）。"""
         obs = [_obs(url="https://x.test/a", video=0, iframe=2),
                _obs(url="https://x.test/b", video=0, iframe=2)]
         v = score_d4(_sample(_out(None, source="rule", fallback=True),
                              observations=obs))
         f = next(c for c in v.checks if "媒体证据" in c.name)
-        assert f.kind == "undetermined"
+        assert f.kind == "skipped"
         assert "当前代码" in f.why
 
 
@@ -278,15 +281,15 @@ class Test存档口径:
             f"{[c.to_json() for c in v.wrong]}"
         )
 
-    def test_存档自相矛盾时不判(self):
+    def test_存档自相矛盾时不判错正常出分(self):
         """同一页两次读数媒体元素**变少** ⇒ 至少有一条读到了一半
-        ⇒ 「页面有没有播放元素」不可判定 ⇒ **不判**，不判错。"""
+        ⇒ 「页面有没有播放元素」核不了 ⇒ 按 G-9 不核该项、不扣分。"""
         s = _sample(_out(None), observations=[
             _obs(url="https://x.test/play", video=1, iframe=1),
             _obs(url="https://x.test/play", video=0, iframe=1),
         ])
         v = score_d4(s)
-        assert v.kind == "undetermined" and v.score is None, (
+        assert v.kind == "scored" and v.score == 5, (
             f"自相矛盾的存档被判了 {v.kind}/{v.score}"
         )
 
@@ -308,13 +311,13 @@ class Test存档口径:
     def test_读数没落定不成立否证(self):
         """播放页观察**没落定**（URL 有而 title 空＝页面正在换文档）
         ⇒ 那份读数里的 0 是「读早了」而不是「页面上没有」
-        ⇒ 不能拿它当否证 ⇒ **不判**。"""
+        ⇒ 不能拿它当否证 ⇒ 按 G-9 不核、不扣分。"""
         s = _sample(_out(None), observations=[
             _obs(url="https://x.test/movie", video=0, iframe=0),
             _obs(url="https://x.test/play", video=0, iframe=0, page_title=""),
         ])
         v = score_d4(s)
-        assert v.kind == "undetermined" and v.score is None, (
+        assert v.kind == "scored" and v.score == 5, (
             f"没落定的读数被判了 {v.kind}/{v.score}"
         )
 
@@ -460,5 +463,9 @@ class TestOnRealSamples:
             v = score_d4(s)
             if v.score == 5:
                 obs = (s.get("six") or {}).get("observations") or []
-                assert len(obs) >= 2 or (s.get("outcome") or {}).get("branch"), (
+                outcome = s.get("outcome") or {}
+                if not outcome:
+                    # 无 outcome = 无结论可核，按 G-9 记 5 档（不适用）
+                    continue
+                assert len(obs) >= 2 or outcome.get("branch"), (
                     f"{p.stem}：无观察、无分支，却判了 5 分")

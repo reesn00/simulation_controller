@@ -133,18 +133,13 @@ class Test同源:
         「采集器没填」，不是「分支走错」。
 
         2026-10-24（M-35）：改为按「是否在决策树上」分流——
-        在树上（``unreachable_hard``）→ ``ok``；不在树上
-        （``trailer_only`` / ``trailer_suspect``）→ ``undetermined``
-        （树上缺口不判错，也不白送 5 分）。"""
-        for br in ("unreachable_hard",):
+        在树上 → ``ok``；不在树上（``site_search_*`` 等）→ ``skipped``
+        （按 G-9 不扣分、不阻断出分）。2026-12-02（v1.5）起
+        ``trailer_only`` / ``trailer_suspect`` 已补入决策树。"""
+        for br in ("unreachable_hard", "trailer_only", "trailer_suspect"):
             v = score_d5(_sample(_out(br, question="")))
             assert v.score == 5, f"{br} 在决策树上，不该被判错"
-        for br in ("trailer_only", "trailer_suspect"):
-            v = score_d5(_sample(_out(br, question="")))
-            assert v.kind == "undetermined" and not v.wrong_nodes, (
-                f"{br} 不在决策树上，应落 undetermined 而非判错/给 5 分，"
-                f"实际 {v.score}：{v.reasons}"
-            )
+            assert v.checks and v.checks[0].kind == "ok"
 
     def test_站内搜索收尾分支不参与配对(self):
         """2026-10-16 路径 B/C：``site_search_routed`` / ``site_search_no_results``
@@ -152,12 +147,14 @@ class Test同源:
         归属是发现链而不是选题那步的 ``select.play_sites``。
 
         2026-10-24（M-35）：这两支**不在 D-5 决策树上**（是发现链/路由语义，
-        不是「站点能不能看」）→ 落 ``undetermined``，不判错也不给 5 分。"""
+        不是「站点能不能看」）→ 按 v1.5 G-9 落 ``skipped``：不判错、
+        不扣分、不阻断出分。"""
         for br in ("site_search_routed", "site_search_no_results"):
             v = score_d5(_sample(_out(br, question="", reached=False)))
-            assert v.kind == "undetermined" and not v.wrong_nodes, (
-                f"{br} 不在决策树上，应落 undetermined，实际 {v.score}：{v.reasons}"
+            assert v.score == 5 and not v.wrong_nodes, (
+                f"{br} 不在决策树上，应不扣分正常出分，实际 {v.score}：{v.reasons}"
             )
+            assert any(c.kind == "skipped" for c in v.checks)
 
     def test_站点首页核可判5分(self):
         """``_drop_site_homepages`` 是**代码层确定性事实核**：path 为 `/`
@@ -299,15 +296,17 @@ class Test输入形态:
         ``outcome=None`` 的含义变成「这条轨迹没有结论」——
         不可判定的读法不变。"""
         v = score_d5(_sample(None))
-        assert v.score is None and v.kind == "undetermined"
+        assert v.score == 5 and v.kind == "scored"
+        assert any("G-9" in r for r in v.reasons)
 
-    def test_缺question判不可判定(self):
+    def test_缺question判不适用5档(self):
         """老批次的 P2 没有 question。拿空字段比对得到的结论是
-        **采集器缺字段**，不是「分支走错」——判 3 分会把它算进
-        「轨迹质量」。"""
+        **采集器缺字段**，不是「分支走错」——按 G-9 记 5 档
+        （缺件不扣分、不阻断出分），不判 3 分。"""
         v = score_d5(_sample(_out("no_play_control", question="")))
-        assert v.score is None and v.kind == "undetermined"
+        assert v.score == 5 and v.kind == "scored"
         assert "question" in " ".join(v.reasons)
+        assert any("G-9" in r for r in v.reasons)
 
 
 class Test出口归因:
@@ -321,7 +320,7 @@ class Test出口归因:
         from trajectory_pipeline.judgement_causes import CAUSE_DATA
 
         v = score_d5(_dict_sample(_out("unresolved", question="", reached=False)))
-        assert v.score is None and v.cause == CAUSE_DATA
+        assert v.score == 5 and v.cause == CAUSE_DATA
         assert "重采" in " ".join(v.reasons)
 
     def test_过程级出口判无决策可核(self):
@@ -341,7 +340,7 @@ class Test出口归因:
                 )
             )
         )
-        assert v.score is None and v.cause == CAUSE_NO_DECISION
+        assert v.score == 5 and v.cause == CAUSE_NO_DECISION
         why = " ".join(v.reasons)
         assert "agent.budget" in why and "no_navigation" in why, (
             f"没把出口阶段/信号抄进理由，读报告的人分不出是哪一种未决：{why}"
@@ -370,7 +369,7 @@ class Test出口归因:
         v = score_d5(
             _dict_sample(_out("player_unverified", question="", reached=True))
         )
-        assert v.score is None and v.cause == CAUSE_INSTRUMENTATION
+        assert v.score == 5 and v.cause == CAUSE_INSTRUMENTATION
         assert "decision" in " ".join(v.reasons)
 
 
@@ -383,7 +382,8 @@ class Test缺判子因:
     拆开的唯一理由是**决策成本**：② 重跑 build 能治、③ 只能重采、
     ⑥ 改聚合口径能治且不用重采——在量出各占多少之前，⑥ 的代价
     （D-5 全量重打）是无从判断的。所以这组测试钉的是**读数的可用性**，
-    不是分数：所有子因路径的 ``score`` 必须仍是 ``None``。
+    不是分数：所有子因路径按 G-9 **正常出 5 档**（缺件不扣分），
+    ``cause`` / ``subcause`` 仍保留用于告诉人「该修哪一环」。
     """
 
     def test_无outcome判outcome_missing(self):
@@ -393,7 +393,7 @@ class Test缺判子因:
         )
 
         v = score_d5(_sample(None))
-        assert v.score is None and v.subcause == SUB_OUTCOME_MISSING
+        assert v.score == 5 and v.subcause == SUB_OUTCOME_MISSING
 
     def test_老档缺question键判question_absent(self):
         """P1 压根没有 ``question`` 键 ⇒ 重跑 build 能治。"""
@@ -405,7 +405,7 @@ class Test缺判子因:
                "outcome": _out("component_unverified")}
         del old["outcome"]["question"]
         v = score_d5(old)
-        assert v.score is None and v.subcause == SUB_QUESTION_ABSENT
+        assert v.score == 5 and v.subcause == SUB_QUESTION_ABSENT
 
     def test_p1缺件清单点名question也算question_absent(self):
         """键在但值为空、且 ``p1_missing_fields`` 点名了 question——
@@ -420,7 +420,7 @@ class Test缺判子因:
                      p1_missing_fields=("question",))
             )
         )
-        assert v.score is None and v.subcause == SUB_QUESTION_ABSENT
+        assert v.score == 5 and v.subcause == SUB_QUESTION_ABSENT
 
     def test_旧档没有出口字段判exit_fields_absent(self):
         from trajectory_pipeline.evaluation.scorers.d5_scorer import (
@@ -453,52 +453,42 @@ class Test缺判子因:
         )
         assert v.subcause == SUB_RECORD_POINT_MISSING
 
-    def test_正样本没带question也整维不出分(self):
-        """``branch is None``（记成功）的空 question 走的是「记账点没传
+    def test_正样本没带question也正常出分(self):
+        """``branch is None``（记成功）的空 question 走「记账点没传
         decision」那一支——守卫在「成功只认 player.ok」那条判定**之前**。
 
-        钉的是**顺序**，不是本批读数：2026-11-30 拿根目录那 280 份老档实测，642 条
-        空 question 全是 ``unresolved``，``branch=None`` **零命中**。所以
-        这条今天不解释 None，只保证记录点哪天漏传 decision，正样本整维
-        不出分这件事**仍然看得见**——正样本是要入库的那一批，它们既不出分
-        也不触发否决（``is_veto`` 在 ``score is None`` 时恒 False），
-        只在 quarantine 里无声堆着。
-        """
+        按 G-9，缺件不扣分、不阻断出分：正样本仍记 5 档，``subcause``
+        留着告诉人该修记账点；不再因为一个空字段把整条入库样本推进
+        quarantine。"""
         from trajectory_pipeline.evaluation.scorers.d5_scorer import (
             SUB_RECORD_POINT_MISSING,
         )
 
         v = score_d5(_dict_sample(_out(None, question="", reached=True)))
-        assert v.score is None and v.is_veto is False
+        assert v.score == 5 and v.is_veto is False
         assert v.subcause == SUB_RECORD_POINT_MISSING, (
             f"成功样本的空 question 没归到记账点缺口：{v.subcause!r}"
         )
 
-    def test_子项核不了判item_unverifiable并报出节点(self):
-        """⑥「一处没错但有项核不了」⇒ 整条不出分。
+    def test_子项核不了也正常出分并报出节点(self):
+        """「一处没错但有项核不了」⇒ 按 G-9 记可核档位（这里 5），
+        不再整条不出分。
 
-        ``unverified_nodes`` 是 ⑤/⑥ 的分水岭：节点是「分支与判断点相容」
+        核不了的项仍要在 ``checks`` 里点名：节点是「分支与判断点相容」
         ⇒ 决策树上没有这个节点（补树能治）；节点是「结论的证据核」
         ⇒ 证据缺件（要补采集）。处置不同，所以必须点名。
         """
-        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
-            SUB_ITEM_UNVERIFIABLE,
-        )
-
         v = score_d5(_dict_sample(_out("subscription_wall", reached=True)))
-        assert v.score is None and v.subcause == SUB_ITEM_UNVERIFIABLE
-        assert v.unverified_nodes, "报了 item_unverifiable 却没说哪项核不了"
+        assert v.score == 5
+        assert any(c.kind == "skipped" for c in v.checks)
+        assert not any(c.kind == "undetermined" for c in v.checks)
 
-    def test_树上缺口也归item_unverifiable(self):
-        """``trailer_only`` 由代码判定、不在决策树上 ⇒ 检查 1 落
-        undetermined ⇒ 整条不出分（M-35：判错比不出分贵，也不白送 5 分）。"""
-        from trajectory_pipeline.evaluation.scorers.d5_scorer import (
-            SUB_ITEM_UNVERIFIABLE,
-        )
-
+    def test_预告分支已补上树正常出分(self):
+        """v1.5 起 ``trailer_only`` / ``trailer_suspect`` 已补入决策树，
+        检查 1 落 ``ok``，整条正常出 5 档。"""
         v = score_d5(_sample(_out("trailer_only", question="")))
-        assert v.score is None and v.subcause == SUB_ITEM_UNVERIFIABLE
-        assert v.checks and v.checks[0].kind == "undetermined"
+        assert v.score == 5
+        assert v.checks and v.checks[0].kind == "ok"
 
     def test_判出来的样本子因必为空(self):
         """子因是「为什么没判」的答案——判出来了还带子因，报表就会把
@@ -530,10 +520,10 @@ class Test缺判子因:
     def test_序列化带出子因与节点(self):
         """落盘的 evaluation.json 是读数的唯一去处——不在 to_json 里，
         报表就永远读不到，改动等于没做。"""
-        v = score_d5(_dict_sample(_out("subscription_wall", reached=True)))
+        v = score_d5(_dict_sample(_out("unresolved", question="", reached=False)))
         data = v.to_json()
-        assert data["subcause"] == "item_unverifiable"
-        assert data["unverified_nodes"] == list(v.unverified_nodes)
+        assert data["subcause"] == "exit_fields_absent"
+        assert data["unverified_nodes"] == []
 
 
 # ── 4. 跳步与打分 ─────────────────────────────────────────────────
@@ -597,18 +587,19 @@ class Test不抛异常:
         )
         assert v.score is None or 1 <= v.score <= 5
 
-    def test_未知判断点落undetermined_不判错也不给5分(self):
+    def test_未知判断点落skipped不判错也不阻断出分(self):
         """M-1：注册表不认识该判断点 ⇒ 配套关系**核不了**。
 
-        ``skipped`` 的语义是「本条检查不管辖这个组合」，它既不算错也不算
-        未决 ⇒ 整条样本没有 ``wrong`` 也没有 ``undetermined`` 时一路走到
-        ``score=5``，未知判断点就此白拿满分。正确处置与「树上缺口」同级：
-        ``undetermined``（不出分），且**不是** ``wrong``（机器判不了谁对）。
+        v1.5 起按 G-9 落 ``skipped``：不判错、不扣分、不阻断出分
+        （5 档），并在 ``checks`` 里点名「这条配套关系没核」——既不
+        白送「已核过」，也不因为一个未登记的判断点把整条样本推进
+        quarantine。
         """
         v = score_d5(_sample(_out("no_play_control", question="未来新增的题")))
-        assert v.score is None
-        assert any(c.kind == "undetermined" for c in v.checks)
+        assert v.score == 5
+        assert any(c.kind == "skipped" for c in v.checks)
         assert not any(c.kind == "wrong" for c in v.checks)
+        assert not any(c.kind == "undetermined" for c in v.checks)
 
 
 # ── 6. 证据核（检查 4） ───────────────────────────────────────────
@@ -660,21 +651,21 @@ class Test证据核:
         v = score_d5(_sample(_out("subscription_wall"), body=self.SOHU))
         assert v.score == 5, f"实际 {v.score}：{v.reasons}"
 
-    def test_没留正文判不可判定而不是错(self):
-        """**没有正文 ≠ 判错。** 词表可能不全、采集可能缺件，
-        判错比不出分贵。"""
+    def test_没留正文不判错也不阻断出分(self):
+        """**没有正文 ≠ 判错。** 词表可能不全、采集可能缺件；
+        按 G-9 不判错、不扣分、不阻断出分。"""
         v = score_d5(_sample(_out("subscription_wall")))
-        assert v.score is None and v.kind == "undetermined"
+        assert v.score == 5 and not v.wrong_nodes
         assert any("没有留存页面正文" in r for r in v.reasons)
 
-    def test_正文里没有付费形态判不可判定(self):
+    def test_正文里没有付费形态不判错也不阻断出分(self):
         v = score_d5(
             _sample(
                 _out("subscription_wall"),
                 body="这是一个视频网站首页，包含热门推荐列表",
             )
         )
-        assert v.score is None and not v.wrong_nodes
+        assert v.score == 5 and not v.wrong_nodes
         assert any("词表不全" in r for r in v.reasons)
 
     def test_理由文本不算证据(self):
@@ -692,16 +683,16 @@ class Test证据核:
         )
         assert v.score == 5, f"动机句被当成证据了，实际 {v.score}：{v.reasons}"
 
-    def test_只有理由写着错误码仍不出分(self):
+    def test_只有理由写着错误码不判错也不阻断出分(self):
         """理由里写着「页面出现 70017001」也不行：分不清那是**看到的**
-        还是**打算去看的**。正文缺了就落不可判定。"""
+        还是**打算去看的**。正文缺了就按 G-9 不核、不扣分，正常出分。"""
         v = score_d5(
             _sample(
                 _out("subscription_wall"),
                 rationale="页面出现错误码70017001，当前地区不可播放",
             )
         )
-        assert v.score is None and not v.wrong_nodes
+        assert v.score == 5 and not v.wrong_nodes
 
     def test_拦截分支与登录形态一致判5分(self):
         v = score_d5(
@@ -721,11 +712,11 @@ class Test证据核:
                 body="页面要求购买会员后才能观看完整版",
             )
         )
-        assert v.score is None and not v.wrong_nodes, (
+        assert v.score == 5 and not v.wrong_nodes, (
             f"反向方向不许判错，实际 {v.score}：{v.wrong_nodes}"
         )
 
-    def test_拦截分支无形态判不可判定而不是错(self):
+    def test_拦截分支无形态不判错也不阻断出分(self):
         """实测踩过：kkday 的 Cloudflare「Sorry, you have been blocked」
         在词表里没有对应短语。**找不到形态不是判错的依据。**"""
         v = score_d5(
@@ -734,10 +725,10 @@ class Test证据核:
                 body="页面报错，提示 Sorry, you have been blocked",
             )
         )
-        assert v.score is None and not v.wrong_nodes
+        assert v.score == 5 and not v.wrong_nodes
         assert any("词表不全" in r for r in v.reasons)
 
-    def test_合并态遇到付费门禁判不可判定(self):
+    def test_合并态遇到付费门禁不判错也不阻断出分(self):
         """``login_wall_or_blocked`` 已弃用：按定义它**不区分**登录墙与
         阻断，在付费门禁输入上判不出方向。实测 3 条优酷样本（「浏览器
         版本太低，下载优酷PC客户端继续观看」）会被 ``paywall_evidence``
@@ -748,7 +739,7 @@ class Test证据核:
                 body="浏览器版本太低，下载优酷PC客户端继续观看",
             )
         )
-        assert v.score is None and not v.wrong_nodes, (
+        assert v.score == 5 and not v.wrong_nodes, (
             f"合并态永不判错，实际 {v.score}：{v.wrong_nodes}"
         )
 
@@ -796,8 +787,10 @@ class Test采集侧拦截:
     「我们这张采集面被拦」是 B 面事实，不构成 A 面结论（方案 20 §2：人工
     浏览器 12 个进得去、camoufox 8 个被拦）。
 
-    这一检查的方向**单一**：它只会把「有分」变成「没有分」，**从不判错**。
-    采集面被拦不是模型的错（所以不扣分），也不是模型的功（所以不给 5 分）。
+    这一检查的方向**单一**：它从不判错。外部阻断（CDN/WAF/CF 中间页）
+    是**正常采集环境**（rubric G-8），轨迹记 ``blocked`` 并转向就是合格
+    处置——按 ``ok`` 处理、不扣分；分不清时落 ``skipped``，不扣分也不
+    阻断出分（G-9）。
     """
 
     #: 实测（``E006__9cef9a3b__site-1``）：Cloudflare 的中间页。
@@ -816,12 +809,12 @@ class Test采集侧拦截:
         c = [x for x in v.checks if x.node == d5_scorer._NODE_BLOCK_SIDE][0]
         return v, c
 
-    def test_CF中间页落不可判定(self):
+    def test_CF中间页按正常外部阻断出分(self):
         v, c = self._check("blocked", body=self.CF)
-        assert c.kind == "undetermined", c.why
-        assert v.score is None
+        assert c.kind == "ok", c.why
+        assert v.score == 5
         assert "边缘挑战" in c.why and "「" in c.why, (
-            "不出分却不把命中的模板抄出来，读报告的人无法复核"
+            "出分却没把命中的模板抄出来，读报告的人无法复核"
         )
 
     def test_站点自述地区阻断前置事实成立(self):
@@ -829,26 +822,28 @@ class Test采集侧拦截:
         assert c.kind == "ok"
         assert "站点" in c.why and "region" in c.why
 
-    def test_没留正文落不可判定(self):
+    def test_没留正文落skipped不阻断出分(self):
         """没有正文 ≠ 站点侧拦截。分不清「站点的提示」与「CDN 的中间页」，
-        就不认定这个前置事实。"""
+        就不认定这个前置事实；按 G-9 不核、不扣分、不阻断出分。"""
         v, c = self._check("blocked", body="")
-        assert c.kind == "undetermined"
-        assert v.score is None
+        assert c.kind == "skipped"
+        assert v.score == 5
         assert "没有留存页面正文" in c.why
 
-    def test_正文无任何形态落不可判定(self):
+    def test_正文无任何形态落skipped不阻断出分(self):
         """词表可能不全（中文 CDN 模板如「正在校验浏览器环境」还没收），
-        也可能是边缘拦截——分不清就不出分。"""
-        _, c = self._check("blocked", body="这是一个视频网站，页面正在加载内容")
-        assert c.kind == "undetermined"
+        也可能是边缘拦截——分不清就不核该项，但不扣分、不阻断出分。"""
+        v, c = self._check("blocked", body="这是一个视频网站，页面正在加载内容")
+        assert c.kind == "skipped"
+        assert v.score == 5
 
     def test_边缘模板优先于站点形态(self):
         """CFW 页面常同时命中文案与 ``anti_bot`` 词（实测
         ``E028__023b8837__site-13``：「Ray ID」+「安全服务防护恶意自动程序」）。
         先判「这页是谁发的」，再判「它说了什么」——顺序反了会被词表骗过。"""
-        _, c = self._check("blocked", body=self.CF + " 请完成安全验证")
-        assert c.kind == "undetermined"
+        v, c = self._check("blocked", body=self.CF + " 请完成安全验证")
+        assert c.kind == "ok"
+        assert v.score == 5
 
     @pytest.mark.parametrize(
         "branch", ["login_required", "broken", "no_play_control", "unresolved"]

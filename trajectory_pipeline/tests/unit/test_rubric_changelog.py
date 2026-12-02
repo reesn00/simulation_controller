@@ -65,7 +65,7 @@ def _entries(*rows: str) -> list[cl.Entry]:
 # ---------------------------------------------------------------------------
 
 
-def test_解析真实文档_五个版本七行():
+def test_解析真实文档_七个版本九行():
     """真实文档的版本序列与行数。
 
     ⚠️ **版本号写死是有意的**：改版必须在这里留一行（``§5.5`` 只增不删），
@@ -75,12 +75,18 @@ def test_解析真实文档_五个版本七行():
     落进表」。
     """
     entries = cl.parse_entries()  # 读真文档
-    assert cl.versions(entries) == ["1.0", "1.1", "1.2", "1.3", "1.4"]
-    # 7 行 = v1.0 / v1.1 / v1.2 正文 / v1.2 补记×2 / v1.3 / v1.4
-    assert len(entries) == 7, "v1.2 有两行补记，同一版本三行"
-    assert entries[-1].version == "1.4"
-    assert entries[-1].clauses == ("D-2",)
-    assert entries[-2].version == "1.3"
+    assert cl.versions(entries) == [
+        "1.0", "1.1", "1.2", "1.3", "1.4", "1.5", "1.6",
+    ]
+    # 9 行 = v1.0 / v1.1 / v1.2 正文 / v1.2 补记×2 / v1.3 / v1.4 / v1.5 / v1.6
+    assert len(entries) == 9, "v1.2 有两行补记，同一版本三行"
+    assert entries[-1].version == "1.6"
+    assert entries[-1].clauses == ("D-10",)
+    assert entries[-2].version == "1.5"
+    assert entries[-2].clauses == (
+        "G-8", "G-9", "D-2", "D-3", "D-4", "D-5", "D-6", "D-9",
+    )
+    assert entries[-3].version == "1.4"
     assert entries[0].clauses == ("*",)
     # v1.3 起进入追溯线：预期效果 + 分歧卡 + 责任区分声明三栏都非空
     latest = entries[-1]

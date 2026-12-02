@@ -607,22 +607,27 @@ class TestOnRealArchives:
                 assert [d.step for d in screen.steps] == sorted(
                     d.step for d in screen.steps), path.name
 
-    def test_无LLM时一律不出分(self):
-        """没有语义判读就没有结论：代码筛再干净也不许直接发 5 分。"""
+    def test_无LLM时缺事实记5档_可筛样本不出分(self):
+        """没有语义判读就没有结论；但「数据本身判不出」（缺观察/无模型
+        动作）按 G-9 记 5 档（不适用），不再落 None。"""
         from trajectory_pipeline.assembler import schema as _schema
 
         checked = 0
         for path in self._archives():
             for sample in _schema.split_archive(path):
+                screen = screen_d2(sample)
                 v = score_d2(sample)
-                assert v.kind == "undetermined" and v.score is None, path.name
+                if screen.kind == "undetermined":
+                    assert v.kind == "scored" and v.score == 5, path.name
+                else:
+                    assert v.kind == "undetermined" and v.score is None, path.name
                 checked += 1
         if not checked:
             pytest.skip("真实存档没切出样本")
 
     def test_判无断裂时筛得开的都出分(self):
         """真样本走完整两段：筛得开 → 假 LLM 判无误报 → 5 分；
-        筛不开（事实残缺）→ 不出分。两头都不许静默。"""
+        筛不开（事实残缺）→ 按 G-9 记 5 档（不适用）。两头都不许静默。"""
         from trajectory_pipeline.assembler import schema as _schema
 
         checked = 0
@@ -632,7 +637,7 @@ class TestOnRealArchives:
                 llm = _LLM(_ok(len(screen.points)))
                 v = score_d2(sample, llm_client=llm)
                 if screen.kind == "undetermined":
-                    assert v.kind == "undetermined" and v.score is None, path.name
+                    assert v.kind == "scored" and v.score == 5, path.name
                     continue
                 assert v.kind == "scored" and v.score == 5, path.name
                 checked += 1

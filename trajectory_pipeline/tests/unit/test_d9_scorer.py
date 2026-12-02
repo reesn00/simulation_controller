@@ -130,7 +130,7 @@ class Test触发条件:
         ))
         v = score_d9(_sample(rationales=[rat], observations=[obs]),
                      gate_result=gate_result, llm_client=stub)
-        assert v.score is None
+        assert v.score == 5
         assert v.kind == "not_evaluated"
         assert "成本控制" in v.reasons[0]
 
@@ -160,7 +160,7 @@ class Test触发条件:
         v = score_d9(_sample(rationales=[rat], observations=[obs]),
                      gate_result=gate_result, llm_client=_StubLLM())
         assert v.kind == "not_evaluated"
-        assert v.score is None
+        assert v.score == 5
 
     def test_回落_sample_gate_status_failed_也触发(self):
         """``gate_result=None`` 但 ``sample.gate.status == failed`` → 仍触发。"""
@@ -185,6 +185,7 @@ class Test触发条件:
                     gate=GateMark(status="passed"))
         v = score_d9(s, gate_result=None, llm_client=_StubLLM())
         assert v.kind == "not_evaluated"
+        assert v.score == 5
 
 
 # ── 2. 五档映射 ───────────────────────────────────────────────────
@@ -245,8 +246,8 @@ class Test五档映射:
 
 
 class Test三态:
-    def test_观察全空_触发条件成立时_判_undetermined(self):
-        """闸门触发 + 观察全空 → undetermined（quarantine）。"""
+    def test_观察全空_触发条件成立时_记不适用5档(self):
+        """闸门触发 + 观察全空 → 采集缺件，按 G-9 记 5 档（不适用）。"""
         rat = _rationale()
         gate_result = _gate_result(status="failed",
                                    findings=[_finding(severity="hard")])
@@ -258,8 +259,8 @@ class Test三态:
         ))
         v = score_d9(_sample(rationales=[rat], observations=[obs]),
                      gate_result=gate_result, llm_client=stub)
-        assert v.kind == "undetermined"
-        assert v.score is None
+        assert v.kind == "not_evaluated"
+        assert v.score == 5
 
     def test_无_LLM_client_触发条件成立时_判_undetermined(self):
         """闸门触发但 llm_client=None → undetermined（不抛）。"""
@@ -285,13 +286,12 @@ class Test三态:
                           llm_client=_StubLLM(content="x"))
         assert v_skip.kind == "not_evaluated"
 
-        # undetermined: 闸门触发 + 观察全空
+        # undetermined: 闸门触发 + LLM 输出不可解析（能力故障，不是缺件）
         gate_result2 = _gate_result(status="failed",
                                     findings=[_finding(severity="hard")])
-        obs_empty = _obs(body="", elements=0)
-        v_und = score_d9(_sample(rationales=[rat], observations=[obs_empty]),
+        v_und = score_d9(_sample(rationales=[rat], observations=[_obs()]),
                          gate_result=gate_result2,
-                         llm_client=_StubLLM(content="x"))
+                         llm_client=_StubLLM(content="not json"))
         assert v_und.kind == "undetermined"
         assert v_skip.kind != v_und.kind
 
@@ -853,8 +853,8 @@ class TestINC42观察充分性两档:
         v = score_d9(_sample(rationales=[rat],
                              observations=[self._capped_obs()]),
                      gate_result=gate, llm_client=stub)
-        assert v.kind == "undetermined"
-        assert v.score is None
+        assert v.kind == "not_evaluated"
+        assert v.score == 5
         assert v.verdict is None
         assert "INC42" in v.reasons[0]
         assert "第8期链接" in v.reasons[0]  # judge 原始证据留档
@@ -869,7 +869,8 @@ class TestINC42观察充分性两档:
         v = score_d9(_sample(rationales=[rat],
                              observations=[self._capped_obs()]),
                      gate_result=gate, llm_client=stub)
-        assert v.kind == "undetermined"
+        assert v.kind == "not_evaluated"
+        assert v.score == 5
 
     @pytest.mark.parametrize("verdict,score",
                              [("vague", 4), ("hindsight", 3)])
@@ -897,7 +898,8 @@ class TestINC42观察充分性两档:
         obs = _obs(body="", elements=0, degraded=["body_text"])
         v = score_d9(_sample(rationales=[rat], observations=[obs]),
                      gate_result=gate, llm_client=stub)
-        assert v.kind == "undetermined"
+        assert v.kind == "not_evaluated"
+        assert v.score == 5
         assert stub.last_user == ""  # LLM 根本没被调
 
     def test_truncated字典全False_放行_E001回归(self):
@@ -925,7 +927,8 @@ class TestINC42观察充分性两档:
         obs = _obs(body="正文", truncated={"source": False, "view": True})
         v = score_d9(_sample(rationales=[rat], observations=[obs]),
                      gate_result=gate, llm_client=stub)
-        assert v.kind == "undetermined"
+        assert v.kind == "not_evaluated"
+        assert v.score == 5
         assert stub.last_user == ""
 
     def test__capping_only_判定表(self):

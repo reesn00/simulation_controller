@@ -112,16 +112,19 @@ class Test播放页URL边界:
 
 
 class Test缺字段不等于空值:
-    def test_老存档缺键判不可判定而不是缺失(self):
+    def test_老存档缺键记4档而不是缺失(self):
         """实测 20 条 ``reached_play_page=True`` 的老 outcome 全部
         ``run_config=False``——字段压根不存在。第一版判「缺失」，
-        于是 20 条**正确**的结论被判成 3 分。"""
+        于是 20 条**正确**的结论被判成 3 分。
+
+        v1.5 起按 G-9 不再落 None：可核字段无矛盾，未核项记 4 档
+        （缺 1 项证据/字段），既不误判成「缺失」，也不冒充「齐全正确」。"""
         s = _sample(outcome=OutcomeRef(
             url="https://x.test", branch="unresolved", question="player.ok",
             reached_play_page=True, site_url="", play_page_url="",
             p1_missing_fields=("site_url", "play_page_url")))
         v = score_d6(s)
-        assert v.score is None and v.kind == "undetermined"
+        assert v.score == 4 and v.kind == "scored"
         assert "3" not in str(v.score), "老存档被判了低分"
 
     def test_缺件信息经P2往返不丢(self):
@@ -158,20 +161,17 @@ class Test缺字段不等于空值:
 
 
 class Test没有播放页地址的结论:
-    def test_无outcome判不可判定(self):
-        """它没有「记录」可核。判 2 分是把「不适用」当「不合格」。
-
-        ⚠️ **2026-10-30 · 方案 23**：旧口径下这条样本是「搜索单元」
-        （搜索阶段本来就没有 outcome）。现在样本是**整条轨迹**，
-        判据不变——结论里没有播放页地址就不可判定。"""
-        s = _sample(outcome=OutcomeRef(url="u", branch=None))
+    def test_结论没有播放页地址记4档(self):
+        """结论里站点 URL 为空是**真实缺陷**（锚点 3：1 字段值与观察不符）；
+        播放页地址未到达则不适用。按 G-9 记 4 档而不是 None。"""
+        s = _sample(outcome=OutcomeRef(url="u", branch=None, site_url=""))
         v = score_d6(s)
-        assert v.score is None and v.kind == "undetermined"
+        assert v.score == 4 and v.kind == "scored"
         assert not v.missing_fields
 
-    def test_p2字典形态同样判不可判定(self):
+    def test_p2字典形态同样记5档(self):
         v = score_d6(_dict_sample(None))
-        assert v.score is None and v.kind == "undetermined"
+        assert v.score == 5 and v.kind == "scored"
 
 
 # ── 4. 验证证据 ───────────────────────────────────────────────────
@@ -292,13 +292,15 @@ class TestOnRealSamples:
         「老存档没这个键」的理由（那条理由正是被变异删掉的分支产生的）——
         拿它当断言条件在结构上就不可能成立。
 
-        口径：凡判 5 分的样本，其 ``p1_missing_fields`` **必须为空**。
-        有缺件却判「齐全正确」= 把采集器缺字段说成了记录完整。
+        口径：凡判 5 分的样本，其 ``p1_missing_fields`` 里若含 **D-6 自己的
+        字段**（``site_url`` / ``play_page_url``）必须为空。``exit_*`` 等
+        属于 D-5，不参与 D-6 的「齐全正确」判定。
         """
         root = Path(__file__).resolve().parents[2] / "output" / "pipeline" / "samples"
         files = sorted(root.glob("*.json"))
         if not files:
             pytest.skip("没有 P2 样本（先跑 cli build）")
+        d6_fields = {"site_url", "play_page_url"}
         bad = []
         for p in files:
             sample = json.loads(p.read_text(encoding="utf-8"))
@@ -307,7 +309,7 @@ class TestOnRealSamples:
                 continue
             missing = tuple((sample.get("outcome") or {})
                             .get("p1_missing_fields") or ())
-            if missing:
+            if set(missing) & d6_fields:
                 bad.append((p.stem, missing))
         assert not bad, (
             f"{len(bad)} 条样本带 p1_missing_fields 却被判 5 分——"

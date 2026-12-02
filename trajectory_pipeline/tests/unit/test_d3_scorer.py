@@ -181,8 +181,8 @@ class Test五档映射:
 
 
 class Test三态纪律:
-    def test_观察全空_判_undetermined_不走_1档(self):
-        """观察三项全空 → quarantine（不走 1 档）。"""
+    def test_观察全空_记不适用5档_不走_1档(self):
+        """观察三项全空 → 采集缺件，按 G-9 记 5 档（不适用），不走 1 档。"""
         # body_text="" + 元素空 + truncated=False + degraded=[]
         # 但 truncated=False / degraded=[] / elements_total=0 →
         # _observation_shortfall 走最后一条「正文与元素皆空」
@@ -194,12 +194,13 @@ class Test三态纪律:
         ))
         v = score_d3(_sample(_out(branch=None), observations=[obs]),
                      llm_client=stub)
-        assert v.score is None
-        assert v.kind == "undetermined"
+        assert v.score == 5
+        assert v.kind == "scored"
         assert v.is_veto is False
 
-    def test_观察裁剪_判_undetermined(self):
-        """elements_total > len(interactive_elements) → 观察被裁 → quarantine。"""
+    def test_观察裁剪_记不适用5档(self):
+        """elements_total > len(interactive_elements) → 观察被裁 →
+        按 G-9 记 5 档（不适用、不扣分）。"""
         obs = _obs(body="内容", elements=3)
         obs["elements_total"] = 100  # 远大于实际保留的 3 条
         stub = _StubLLM(content=(
@@ -208,12 +209,12 @@ class Test三态纪律:
         ))
         v = score_d3(_sample(_out(branch=None), observations=[obs]),
                      llm_client=stub)
-        assert v.score is None
-        assert v.kind == "undetermined"
+        assert v.score == 5
+        assert v.kind == "scored"
         assert "裁剪" in v.reasons[0]
 
-    def test_观察_truncated_判_undetermined(self):
-        """观察被 max_chars 截断 → quarantine。"""
+    def test_观察_truncated_记不适用5档(self):
+        """观察被 max_chars 截断 → 按 G-9 记 5 档（不适用、不扣分）。"""
         obs = _obs(body="内容", elements=3, truncated=True)
         stub = _StubLLM(content=(
             '{"category": "review", "playable_subtype": null,'
@@ -221,8 +222,8 @@ class Test三态纪律:
         ))
         v = score_d3(_sample(_out(branch=None), observations=[obs]),
                      llm_client=stub)
-        assert v.score is None
-        assert v.kind == "undetermined"
+        assert v.score == 5
+        assert v.kind == "scored"
 
     def test_无_LLM_client_不抛(self):
         """``llm_client=None`` → undetermined，不抛。"""
@@ -232,16 +233,16 @@ class Test三态纪律:
         assert v.kind == "undetermined"
         assert "未提供 LLM client" in v.reasons[0]
 
-    def test_无_观察_判_undetermined(self):
-        """样本没有观察 → undetermined（不调 LLM）。"""
+    def test_无_观察_记不适用5档(self):
+        """样本没有观察 → 按 G-9 记 5 档（不适用、不扣分）。"""
         stub = _StubLLM(content=(
             '{"category": "nav_aggregator", "playable_subtype": null,'
             ' "evidence": "x", "confidence": 0.5}'
         ))
         v = score_d3(_sample(_out(branch=None), observations=()),
                      llm_client=stub)
-        assert v.score is None
-        assert v.kind == "undetermined"
+        assert v.score == 5
+        assert v.kind == "scored"
         # **关键**：这种情况下不应触达 stub —— 观察不充分早返回
         # 通过 stub 不被实例化时的 chat() 自然不会被调用来隐式保证
 
