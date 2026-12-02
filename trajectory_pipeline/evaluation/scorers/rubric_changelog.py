@@ -107,13 +107,13 @@ COLUMNS: tuple[str, ...] = (
 #: 的 `责任区分声明`。
 EMPTY_CELL = "—"
 
-#: 条款号体系的三个族（rubric 文档里 ``G-1..G-7`` 全局规则、``D-1..D-10``
+#: 条款号体系的三个族（rubric 文档里 ``G-1..G-9`` 全局规则、``D-1..D-10``
 #: 样本级维度、``B-1..B-5`` 批次级断言）。族规模是**结构事实**：加一条
-#: G-8 要同时改这里与文档，契约测试盯着两边一致。
+#: G-8 / G-9 要同时改这里与文档，契约测试盯着两边一致。
 #:
 #: ⚠️ **B-5 是 v1.3 新增的**（结论错率）——此前 D-10 卡里指向的「B-10」是
 #: **悬空引用**（文档里从来没有 B-10），v1.3 把它修正为 B-5 并补上这条断言。
-GLOBAL_CLAUSES: tuple[str, ...] = tuple(f"G-{i}" for i in range(1, 8))
+GLOBAL_CLAUSES: tuple[str, ...] = tuple(f"G-{i}" for i in range(1, 10))
 SAMPLE_CLAUSES: tuple[str, ...] = tuple(f"D-{i}" for i in range(1, 11))
 BATCH_CLAUSES: tuple[str, ...] = tuple(f"B-{i}" for i in range(1, 6))
 

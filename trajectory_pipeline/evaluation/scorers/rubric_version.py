@@ -58,7 +58,7 @@ from typing import Mapping
 RUBRIC_DOC = pathlib.Path(__file__).resolve().parent / "在线视频场景rubric.md"
 
 #: 当前 rubric 版本。**改 rubric 必须同时改这里**（contract test 盯着）。
-RUBRIC_VERSION = "1.4"
+RUBRIC_VERSION = "1.6"
 
 #: 文档版本行格式：``**版本**: v1.2 | **生效日期**: ...``
 _VERSION_RE = re.compile(r"^\*\*版本\*\*[:：]\s*v([0-9]+(?:\.[0-9]+)*)", re.MULTILINE)
@@ -386,6 +386,14 @@ D10_CAUSE_FACTORS: Mapping[str, int] = {
     "成因判断错误": 1,
 }
 
+#: 现场不可用时的因子 B 保守档（rubric v1.6）。
+#:
+#: ⚠️ **它不是因子 B 的取值**：LLM 永远不输出它，也不进
+#: :data:`D10_EVIDENCE_FACTORS`（进表就等于多了一个判据来源）。
+#: 它只由代码在「因子 A 已判定、现场观察不可用」时直接落档。
+D10_UNVERIFIED_LABEL = "依据未核（现场不可用）"
+D10_UNVERIFIED_TIER = 4
+
 #: 因子 A 的三种状态（**机器状态名**，与
 #: :mod:`trajectory_pipeline.evaluation.golden.alignment` 的三态同名）。
 D10_STATE_AGREE = "agree"
@@ -586,6 +594,7 @@ def d10_mapping_drift(text: str | None = None) -> list[str]:
             expected[(state, label)] = tier
 
     found: dict[tuple[str, str], int] = {}
+    found_unverified = False
     drift: list[str] = []
     for a_label, b_label, tier_cell in rows:
         state = D10_STATE_LABELS.get(a_label)
@@ -598,7 +607,23 @@ def d10_mapping_drift(text: str | None = None) -> list[str]:
         if not match:
             drift.append(f"映射表：{a_label}/{b_label} 的档位格 {tier_cell!r} 里没有 1–5")
             continue
+        if state == D10_STATE_AGREE and b_label == D10_UNVERIFIED_LABEL:
+            # 保守档（v1.6）：不是因子 B 的取值，不进 ``expected``，
+            # 但**必须**在文档里有且档位对——缺了或写错同样算漂。
+            found_unverified = True
+            if int(match.group(0)) != D10_UNVERIFIED_TIER:
+                drift.append(
+                    f"映射表：「{a_label}/{D10_UNVERIFIED_LABEL}」档位 "
+                    f"表={D10_UNVERIFIED_TIER} 文档={match.group(0)}"
+                )
+            continue
         found[(state, b_label)] = int(match.group(0))
+
+    if not found_unverified:
+        drift.append(
+            f"映射表：缺「{D10_STATE_AGREE}/{D10_UNVERIFIED_LABEL} → "
+            f"{D10_UNVERIFIED_TIER} 档」这一行（现场不可用的保守档，v1.6）"
+        )
 
     for key, tier in sorted(expected.items()):
         got = found.get(key)
@@ -692,6 +717,8 @@ __all__ = [
     "D10_STATE_DISAGREE",
     "D10_STATE_LABELS",
     "D10_STATE_UNDETERMINED",
+    "D10_UNVERIFIED_LABEL",
+    "D10_UNVERIFIED_TIER",
     "DIM_CLAUSES",
     "RUBRIC_DOC",
     "RUBRIC_VERSION",
