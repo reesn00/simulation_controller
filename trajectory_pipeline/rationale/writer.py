@@ -129,7 +129,7 @@ from dataclasses import dataclass
 from typing import Any, Literal, Mapping, Sequence
 
 from trajectory_pipeline.llm import schema_parse
-from trajectory_pipeline.llm.client import LLMClient
+from trajectory_pipeline.llm.client import LLMClient, call_ledger_fields
 from trajectory_pipeline.common.elements import (
     element_keys,
     element_name,
@@ -609,13 +609,16 @@ def _call_stats(client: LLMClient) -> dict[str, Any]:
     这里只做形状归一（缺 usage 时 token 落 ``None``，**不补 0**）——与
     :meth:`LLMClient.chat` 的 ``last_*`` 字段同口径。测试里的假客户端
     没有这三个属性时一律取默认值，不要求它们实现账本接口。
+
+    ⚠️ 只取 ``WriteResult`` 认识的四个键：``call_ledger_fields`` 还带
+    流式读数与请求数，而 ``WriteResult(**stats)`` 不接受多出来的键。
+    （``llm_calls[]`` 那一行由 ``executor/cli.py`` 的 ``_stat`` 折，
+    用的是完整口径。）
     """
-    usage = getattr(client, "last_usage", None) or {}
+    fields = call_ledger_fields(client)
     return {
-        "latency_ms": int(getattr(client, "last_latency_ms", 0) or 0),
-        "prompt_tokens": usage.get("prompt_tokens"),
-        "completion_tokens": usage.get("completion_tokens"),
-        "error": str(getattr(client, "last_call_error", "") or ""),
+        key: fields[key]
+        for key in ("latency_ms", "prompt_tokens", "completion_tokens", "error")
     }
 
 

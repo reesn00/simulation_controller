@@ -46,7 +46,7 @@ from types import MappingProxyType
 from typing import Any, Mapping
 
 from trajectory_pipeline.llm import schema_parse
-from trajectory_pipeline.llm.client import LLMClient
+from trajectory_pipeline.llm.client import LLMClient, call_ledger_fields
 from trajectory_pipeline.perception import questions
 from trajectory_pipeline.common.elements import (
     element_json,
@@ -1214,17 +1214,15 @@ class LLMPerceptor:
         # P0-1：感知层的每次调用都汇入 ``RunRecord.llm_calls``。
         # **失败也记**——「问了但因后端挂掉没答案」与「压根没问」
         # （充分性预检短路）在账本上必须是两行不同的事实。
-        usage = getattr(self._client, "last_usage", None) or {}
         self.llm_calls.append(
             {
                 "caller": "percept",
                 "question": spec.id,
                 "candidate": self.candidate,
                 "model": getattr(getattr(self._client, "cfg", None), "model", ""),
-                "latency_ms": int(getattr(self._client, "last_latency_ms", 0) or 0),
-                "prompt_tokens": usage.get("prompt_tokens"),
-                "completion_tokens": usage.get("completion_tokens"),
-                "error": str(getattr(self._client, "last_call_error", "") or ""),
+                # 公共字段与感知/精炼**同一份口径**（见
+                # ``llm.client.call_ledger_fields``）：各自抄一遍早晚会漂。
+                **call_ledger_fields(self._client),
                 "started_at": started_at,
             }
         )

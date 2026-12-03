@@ -197,6 +197,86 @@ class Test全败退非零:
         assert rc == 0, "没发过请求就没有「全败」⇒ 不该退 1"
 
 
+class Test进度日志:
+    """长批「卡在第几次调用」只能靠这份文件回答——旁挂整份算完才写，
+    stdout 重定向时又是块缓冲，两者叠加就是「进程活着但外面一无所知」。
+    """
+
+    def _env(self, monkeypatch) -> None:
+        monkeypatch.setenv("TRAJECTORY_LLM_BASE_URL", "http://127.0.0.1:1/v1")
+        monkeypatch.setenv("TRAJECTORY_LLM_MODEL", "fake")
+        monkeypatch.setenv("TRAJECTORY_LLM_API_KEY", "x")
+        monkeypatch.setenv("TRAJECTORY_LLM_TIMEOUT_S", "1")
+        monkeypatch.setenv("TRAJECTORY_LLM_MAX_TOKENS", "256")
+
+    def _events(self, path) -> list[dict]:
+        return [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+        ]
+
+    def test_默认写在旁挂目录且带调用事件(self, tmp_path, monkeypatch):
+        self._env(monkeypatch)
+        p1 = _write(tmp_path, "T001__abc12345.json", _archive([_body("甲")]))
+        out_dir = tmp_path / "refined"
+        rc = cli.cmd_refine(
+            _ns(tmp_path, p1=[str(p1)], refined_dir=str(out_dir)),
+        )
+        assert rc == 1
+        path = out_dir / "_progress.jsonl"
+        assert path.exists(), (
+            "长批没有进度日志 ⇒ 又回到「进程活着，但外面一无所知」"
+        )
+        events = self._events(path)
+        names = [e["event"] for e in events]
+        assert names[0] == "run_start"
+        assert "archive_start" in names
+        assert "call_start" in names and "attempt_end" in names
+        assert names[-1] == "run_end"
+        assert events[0]["planned_calls"] >= 1
+        # 客户端事件必须带档案名——否则看不出「卡在哪一份」。
+        assert all(
+            e.get("archive") == "T001__abc12345.json"
+            for e in events if e["event"] in ("call_start", "attempt_end")
+        )
+        # 批次级事件不被贴档案名（run_start 在循环前，run_end 已清空）。
+        assert "archive" not in events[0]
+        assert "archive" not in events[-1]
+
+    def test_可以关掉(self, tmp_path, monkeypatch):
+        self._env(monkeypatch)
+        p1 = _write(tmp_path, "T001__abc12345.json", _archive([_body("甲")]))
+        out_dir = tmp_path / "refined"
+        cli.cmd_refine(_ns(
+            tmp_path, p1=[str(p1)], refined_dir=str(out_dir),
+            no_progress_log=True,
+        ))
+        assert not (out_dir / "_progress.jsonl").exists()
+
+    def test_自定义路径(self, tmp_path, monkeypatch):
+        self._env(monkeypatch)
+        p1 = _write(tmp_path, "T001__abc12345.json", _archive([_body("甲")]))
+        custom = tmp_path / "logs" / "refine.jsonl"
+        cli.cmd_refine(_ns(
+            tmp_path, p1=[str(p1)], refined_dir=str(tmp_path / "refined"),
+            progress_log=str(custom),
+        ))
+        assert custom.exists()
+
+    def test_写不进去不打断批次(self, tmp_path, monkeypatch, capsys):
+        """诊断通道不能成为新的失败点：日志写不进去，批次照跑、结论照旧。"""
+        self._env(monkeypatch)
+        p1 = _write(tmp_path, "T001__abc12345.json", _archive([_body("甲")]))
+        blocker = tmp_path / "blocked"
+        blocker.mkdir()  # 目录 ⇒ unlink/open 都失败
+        rc = cli.cmd_refine(_ns(
+            tmp_path, p1=[str(p1)], refined_dir=str(tmp_path / "refined"),
+            progress_log=str(blocker),
+        ))
+        assert rc == 1, "进度日志坏了不能改变批次的退出码"
+        assert "进度日志不可写" in capsys.readouterr().err
+
+
 class Test失败原因分类:
     """失败原因要**分类**报出来（H-39）——「失败 N 条」不说是谁在失败。"""
 

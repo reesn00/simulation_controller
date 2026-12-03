@@ -633,6 +633,119 @@ class Test预算用尽:
         assert not out.call.get("retried"), "没发生的重试不许记账"
 
 
+class Test流式账本:
+    """流式读数进账：**缺键 = 非流式**，那是一个事实，不是缺数据。
+
+    ⚠️ 这几个数回答的问题只有流式能答：「这次调用多久看到第一个字节」
+    「两次收包最长隔了多久」——非流式下一次调用是黑盒，失败时只知道
+    「600s 到了」。
+    """
+
+    def test_帧数不许冒充请求数(self):
+        """``chunks`` 在精炼账里说的是**分段请求数**；SSE 帧数只能叫
+        ``stream_chunks``。
+
+        撞名过一次：实机跑批时 13281 个 SSE 帧被 CLI 报成
+        「13281 次 LLM 请求」（计划只要 33 次）。
+        """
+        c = _FakeClient()
+        c.last_stream_stats = {
+            "streamed": True, "ttft_ms": 10, "stream_chunks": 402,
+            "max_gap_ms": 30,
+        }
+        ledger = refine_refiner._call_ledger(c)
+        assert ledger["stream_chunks"] == 402
+        assert "chunks" not in ledger, (
+            "客户端的帧数不许占用精炼层的 ``chunks``（分段请求数）"
+        )
+
+    def test_分段账attempts与帧数求和(self):
+        """分段路径的合并口径：请求数与帧数**求和**，间隔取最大，
+        TTFT 取第一段（第二段的首字不是这次调用多久看到第一个字）。"""
+        merged = refine_refiner._merge_many_ledgers(
+            [
+                {"latency_ms": 100, "error": "", "attempts": 1,
+                 "streamed": True, "ttft_ms": 100, "stream_chunks": 50,
+                 "max_gap_ms": 30, "usage_in_stream": True},
+                {"latency_ms": 200, "error": "", "attempts": 2,
+                 "streamed": True, "ttft_ms": 90, "stream_chunks": 70,
+                 "max_gap_ms": 60, "usage_in_stream": False},
+            ],
+            chunks=2, chunks_failed=0,
+        )
+        assert merged["attempts"] == 3
+        assert merged["stream_chunks"] == 120
+        assert merged["max_gap_ms"] == 60
+        assert merged["ttft_ms"] == 100
+        assert merged["chunks"] == 2
+        assert merged["usage_in_stream"] is False
+
+    def test_账上记真正发出的请求数(self):
+        """``attempts`` = 真正打出去的 HTTP 请求数（含客户端内部重试）。"""
+        c = _FakeClient()
+        c.last_attempts = 3
+        assert refine_refiner._call_ledger(c)["attempts"] == 3
+        # 拿不到这个数（第三方假客户端）时不补 0——那是缺数据。
+        assert "attempts" not in refine_refiner._call_ledger(_FakeClient())
+
+    def test_合并账attempts相加(self):
+        merged = refine_refiner._merge_ledgers(
+            {"latency_ms": 1, "error": "", "attempts": 3},
+            {"latency_ms": 1, "error": "", "attempts": 2},
+            retry_max_tokens=16384,
+        )
+        assert merged["attempts"] == 5
+
+    def test_非流式不追加键(self):
+        ledger = refine_refiner._call_ledger(_FakeClient())
+        assert "streamed" not in ledger
+        assert "ttft_ms" not in ledger
+        assert "chunks" not in ledger
+
+    def test_流式追加读数(self):
+        c = _FakeClient()
+        c.last_stream_stats = {
+            "streamed": True, "ttft_ms": 1240, "stream_chunks": 812,
+            "max_gap_ms": 95, "usage_in_stream": True,
+        }
+        ledger = refine_refiner._call_ledger(c)
+        assert ledger["streamed"] is True
+        assert ledger["ttft_ms"] == 1240
+        assert ledger["stream_chunks"] == 812
+        assert ledger["max_gap_ms"] == 95
+        assert ledger["usage_in_stream"] is True
+
+    def test_首字没到是None不是0(self):
+        """一个字节都没到就失败 ⇒ ``ttft_ms=None``。补 0 会把「没看到」
+        说成「首字 0ms」，那是一个假读数。"""
+        c = _FakeClient()
+        c.last_stream_stats = {
+            "streamed": True, "ttft_ms": None, "stream_chunks": 0, "max_gap_ms": 0,
+        }
+        assert refine_refiner._call_ledger(c)["ttft_ms"] is None
+
+    def test_合并账chunks求和gap取最大ttft取第一次(self):
+        first = {
+            "latency_ms": 1000, "error": "", "streamed": True,
+            "ttft_ms": 300, "stream_chunks": 5, "max_gap_ms": 80,
+            "usage_in_stream": True,
+        }
+        second = {
+            "latency_ms": 2000, "error": "", "finish_reason": "stop",
+            "streamed": True, "ttft_ms": 900, "stream_chunks": 7,
+            "max_gap_ms": 120, "usage_in_stream": False,
+        }
+        merged = refine_refiner._merge_ledgers(
+            first, second, retry_max_tokens=16384,
+        )
+        assert merged["stream_chunks"] == 12
+        assert merged["max_gap_ms"] == 120
+        assert merged["ttft_ms"] == 300, (
+            "TTFT 只答第一段——重试的「首字」不是这次调用多久看到第一个字"
+        )
+        assert merged["usage_in_stream"] is False, "以最后一次调用为准"
+
+
 class Test输出被截断:
     """H-41：``finish_reason="length"`` 且**正文非空**。
 

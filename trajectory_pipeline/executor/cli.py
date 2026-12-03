@@ -49,6 +49,7 @@ import sys
 import traceback
 import uuid
 from contextlib import AsyncExitStack, asynccontextmanager
+from datetime import datetime
 from types import MappingProxyType
 from collections import Counter
 from pathlib import Path
@@ -284,15 +285,14 @@ def _make_rationale_writer(breaker=None):
     reflect_client = LLMClient(cfg, breaker=breaker)
 
     def _stat(client_: LLMClient) -> dict[str, Any]:
-        """把**刚刚那次**调用折成 ``llm_calls[]`` 的一行（不含 caller/时间）。"""
-        usage = getattr(client_, "last_usage", None) or {}
-        return {
-            "model": cfg.model,
-            "latency_ms": int(getattr(client_, "last_latency_ms", 0) or 0),
-            "prompt_tokens": usage.get("prompt_tokens"),
-            "completion_tokens": usage.get("completion_tokens"),
-            "error": str(getattr(client_, "last_call_error", "") or ""),
-        }
+        """把**刚刚那次**调用折成 ``llm_calls[]`` 的一行（不含 caller/时间）。
+
+        公共字段取自 :func:`trajectory_pipeline.llm.client.call_ledger_fields`
+        ——与感知层 / 精炼**同一份口径**（各自抄一遍早晚会漂）。
+        """
+        from trajectory_pipeline.llm.client import call_ledger_fields
+
+        return {"model": cfg.model, **call_ledger_fields(client_)}
 
     def write(**kw):
         """薄适配：把 :class:`WriteResult` 折成 P1 里落盘的形状。
@@ -3996,6 +3996,53 @@ def cmd_task_view(args: argparse.Namespace) -> int:
     return 2
 
 
+class _RefineProgress:
+    """精炼**进度日志**（JSONL，一行一事件）。
+
+    为什么要有它：旁挂是**整份档案算完才写**（中途不落半份），stdout 被
+    重定向时又是块缓冲 ⇒ 一批跑几十分钟时外面**完全看不到进展**，只能
+    靠 CPU 时间猜「活着还是卡住」。这份文件每个事件都立刻落到盘上，
+    进程被杀也留得下最后一行——「卡在第几次调用」由此可回答。
+
+    ⚠️ **诊断通道，坏了不打断批次**：写不进去就停用自己并在 stderr
+    说一次——静默失效会让运营以为「一切正常」，那比没有这个文件更坏。
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        #: 当前档案名（客户端事件本身不含它，由批次循环逐份更新）。
+        self.archive = ""
+        self._disabled = False
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            # 每次运行**覆盖**上一次：两批进度混在一个文件里，
+            # 「最后一行」就不再回答「这一批卡在哪」。
+            self.path.unlink(missing_ok=True)
+        except OSError as exc:
+            self._disable(exc)
+
+    def _disable(self, exc: BaseException) -> None:
+        self._disabled = True
+        print(f"[进度日志不可写] {self.path}: {exc}", file=sys.stderr)
+
+    def event(self, payload: Mapping[str, Any]) -> None:
+        """写一条事件。**每行单独 open/append/close**——不持有句柄，
+        进程被杀时已写下的行都在。一次调用只有几条事件，开销可忽略。"""
+        if self._disabled:
+            return
+        record: dict[str, Any] = {
+            "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
+        }
+        if self.archive and "archive" not in payload:
+            record["archive"] = self.archive
+        record.update(payload)
+        try:
+            with self.path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        except OSError as exc:
+            self._disable(exc)
+
+
 def cmd_refine(args: argparse.Namespace) -> int:
     """P1 → **精炼旁挂**。**要 LLM 后端**（``TRAJECTORY_LLM_*``），但不开浏览器。
 
@@ -4125,7 +4172,26 @@ def cmd_refine(args: argparse.Namespace) -> int:
         print("       精炼需要 TRAJECTORY_LLM_BASE_URL / _MODEL / _API_KEY。")
         return 2
     breaker = _make_circuit_breaker()
-    client = LLMClient(cfg, breaker=breaker)
+    # 进度日志：默认落在旁挂目录（``_progress.jsonl``），``--no-progress-log`` 关。
+    # ⚠️ **在 build 客户端之前建**：客户端构造时就要拿到钩子——第一批
+    # 调用发生在循环里，那时再补钩子就漏掉最前面的调用。
+    progress: _RefineProgress | None = None
+    if not getattr(args, "no_progress_log", False):
+        raw_progress = getattr(args, "progress_log", None)
+        progress = _RefineProgress(
+            Path(raw_progress) if raw_progress else (out_dir / "_progress.jsonl")
+        )
+        progress.event({
+            "event": "run_start",
+            "archives": len(plans),
+            "planned_calls": would_call,
+            "semantic": semantic,
+            "out_dir": str(out_dir),
+        })
+    client = LLMClient(
+        cfg, breaker=breaker,
+        progress=None if progress is None else progress.event,
+    )
 
     # ⚠️ **预算不够的失败是「静默」的**：请求成功、正文为空
     # （``finish_reason=length`` + ``content=null``），症状像「后端坏了」。
@@ -4141,6 +4207,11 @@ def cmd_refine(args: argparse.Namespace) -> int:
 
     max_calls = int(getattr(args, "max_calls", 0) or 0)
     calls_used = 0
+    #: **真正打出去的 HTTP 请求数**（含客户端内部重试）。与 ``calls_used``
+    #: 的差 = 失败后重发的次数——那部分时间是真花掉的，不报出来就等于
+    #: 「批次只发了 N 个请求」的错觉（实测：一条 620.9s 的调用是
+    #: 「600s 超时 + 重发成功」，而精炼层的 ``retried`` 是 0）。
+    attempts_used = 0
     written = 0
     skipped = 0
     discarded = 0
@@ -4163,6 +4234,10 @@ def cmd_refine(args: argparse.Namespace) -> int:
         focus = (title,) if title else ()
         entries: dict[str, dict[str, Any]] = {}
         local: Counter = Counter()
+        if progress is not None:
+            # 后续客户端事件自动带上这个档案名（见 ``_RefineProgress.event``）。
+            progress.archive = path.name
+            progress.event({"event": "archive_start", "entries": len(specs)})
         for spec in specs:
             key_body, cand_body, limit, elem_cands, link_cands = _refine_inputs(
                 spec, semantic=semantic,
@@ -4202,6 +4277,7 @@ def cmd_refine(args: argparse.Namespace) -> int:
                 )
                 if outcome.call:
                     calls_used += int(outcome.call.get("chunks") or 1)
+                    attempts_used += int(outcome.call.get("attempts") or 0)
                     attempted += 1
                 if outcome.source == "failed":
                     failed_attempted += 1
@@ -4264,6 +4340,13 @@ def cmd_refine(args: argparse.Namespace) -> int:
                   f"已算的 {sum(local.values())} 条**不落盘**，训练观察保留全文")
             skipped += 1
             discarded += sum(local.values())
+            if progress is not None:
+                progress.event({
+                    "event": "archive_done",
+                    "written": False,
+                    "budget_hit": True,
+                    "entries": sum(local.values()),
+                })
             continue
         tally.update(local)
         retried += sum(
@@ -4277,8 +4360,22 @@ def cmd_refine(args: argparse.Namespace) -> int:
             refine_sidecar.sidecar_path(out_dir, path.name), payload,
         )
         written += 1
+        if progress is not None:
+            progress.event({
+                "event": "archive_done",
+                "written": True,
+                "entries": len(entries),
+                # 有分段失败的条目数（安全回退，压缩率会降）。
+                "chunks_failed": sum(
+                    1 for e in entries.values() if e.get("chunks_failed")
+                ),
+            })
 
     print(f"精炼完成：{written} 份旁挂，{calls_used} 次 LLM 请求")
+    if attempts_used > calls_used:
+        print(f"  ⚠️ 实际发出 {attempts_used} 个请求："
+              f"多出的 {attempts_used - calls_used} 个是**失败后重发**"
+              f"（客户端内部重试）——那段时间是真花掉的")
     print(f"  落盘统计：成功 {tally['llm']} 条 / 规则层够用 "
           f"{tally['not_needed']} 条 / 失败 {tally['failed']} 条")
     if discarded:
@@ -4310,6 +4407,18 @@ def cmd_refine(args: argparse.Namespace) -> int:
     print(f"  → {out_dir}")
     print("  下一步：build --stage p2 --refined-dir "
           f"{out_dir} / task-view --refined-dir {out_dir}")
+    if progress is not None:
+        # 批次级事件不该被贴上「最后一份档案」的名字。
+        progress.archive = ""
+        progress.event({
+            "event": "run_end",
+            "written": written,
+            "calls_used": calls_used,
+            "attempted": attempted,
+            "failed": failed_attempted,
+            "discarded": discarded,
+            "skipped": skipped,
+        })
     # ⚠️ **一条都没成 ⇒ 退 1**（H-39）：「压根没跑」与「跑了但没成」
     # 必须长得不一样。全部失败时旁挂里的 ``kept`` 全空 ⇒ 渲染层
     # **完整保留原文** ⇒ 产物与没精炼时**逐字一致** ⇒ **报表上完全
@@ -5593,6 +5702,13 @@ def build_parser() -> argparse.ArgumentParser:
                     help="**整批**最多发多少次 LLM 请求；0 = 不限。"
                          "超了就停，剩下的档案不精炼（训练观察保留全文，"
                          "并显式报出来）")
+    rf.add_argument("--progress-log", default=None,
+                    help="进度日志路径（JSONL，一行一事件；默认 "
+                         "<refined-dir>/_progress.jsonl）。每次运行覆盖。"
+                         "旁挂整份算完才写、stdout 又是块缓冲，长批要靠它"
+                         "回答「卡在第几次调用」")
+    rf.add_argument("--no-progress-log", action="store_true",
+                    help="不写进度日志（默认写）")
     rf.add_argument("--dry-run", action="store_true",
                     help="只算计划（几份存档、几次请求），不发请求、不写盘")
     rf.add_argument("--semantic", action="store_true",

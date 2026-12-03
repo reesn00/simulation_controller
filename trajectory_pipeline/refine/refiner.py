@@ -30,7 +30,11 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from trajectory_pipeline.common import body_lines
-from trajectory_pipeline.llm.client import DEFAULT_MAX_TOKENS, MAX_OUTPUT_TOKENS
+from trajectory_pipeline.llm.client import (
+    DEFAULT_MAX_TOKENS,
+    MAX_OUTPUT_TOKENS,
+    call_ledger_fields,
+)
 from trajectory_pipeline.refine.prompt import (
     REFINE_PROMPT_VERSION,
     REFINE_SYSTEM,
@@ -427,15 +431,18 @@ def validate_selection(
 
 
 def _call_ledger(client: Any) -> dict[str, Any]:
-    """把**刚刚那次**调用折成一行账（不含 caller——caller 是调用点的语义）。"""
-    usage = getattr(client, "last_usage", None) or {}
+    """把**刚刚那次**调用折成一行账（不含 caller——caller 是调用点的语义）。
+
+    公共字段取自 :func:`trajectory_pipeline.llm.client.call_ledger_fields`
+    ——与感知层 / agent 循环 / writer **同一份口径**（各自抄一遍早晚会漂）。
+
+    ⚠️ **流式读数缺键 = 非流式**，那是一个事实，不是缺数据（与
+    ``_usage_of`` 的「不补 0」同款口径）。
+    """
     cfg = getattr(client, "cfg", None)
     return {
         "model": str(getattr(cfg, "model", "") or ""),
-        "latency_ms": int(getattr(client, "last_latency_ms", 0) or 0),
-        "prompt_tokens": usage.get("prompt_tokens"),
-        "completion_tokens": usage.get("completion_tokens"),
-        "error": str(getattr(client, "last_call_error", "") or ""),
+        **call_ledger_fields(client),
         # ⚠️ **``finish_reason`` 必须进账**（H-41）：选行类调用里
         # ``"length"`` 意味着「编号表只回了一半」——它和「模型回得不好」
         # 是两种失败，处置也不同（前者换预算能好）。
@@ -589,6 +596,34 @@ def _merge_ledgers(
     merged["finish_reason"] = str(second.get("finish_reason") or "")
     merged["retried"] = True
     merged["retry_max_tokens"] = int(retry_max_tokens)
+    # 两次调用的请求数**相加**（两次都是真的发出去了）。
+    if "attempts" in first or "attempts" in second:
+        merged["attempts"] = (
+            int(first.get("attempts") or 0) + int(second.get("attempts") or 0)
+        )
+    # 流式读数：**帧数求和、gap 取最大、TTFT 取第一次拿到的**。
+    # TTFT 只发生在第一段——第二次的「首字」是重试的首字，混进来会把
+    # 「这次调用多久看到第一个字」答错。
+    #
+    # ⚠️ 键名是 ``stream_chunks`` 而不是 ``chunks``：``chunks`` 在精炼账里
+    # 说的是**分段请求数**（几次请求），两个含义撞名过一次——实测把
+    # 13281 个 SSE 帧当成「13281 次 LLM 请求」报了出去。
+    if first.get("streamed") or second.get("streamed"):
+        merged["streamed"] = True
+        if first.get("streamed") and first.get("ttft_ms") is not None:
+            merged["ttft_ms"] = first.get("ttft_ms")
+        elif second.get("streamed"):
+            merged["ttft_ms"] = second.get("ttft_ms")
+        merged["max_gap_ms"] = max(
+            int(first.get("max_gap_ms") or 0),
+            int(second.get("max_gap_ms") or 0),
+        )
+        merged["stream_chunks"] = (
+            int(first.get("stream_chunks") or 0)
+            + int(second.get("stream_chunks") or 0)
+        )
+        # 「有没有要 usage」以**最后一次调用**为准（与 finish_reason 同款）。
+        merged["usage_in_stream"] = bool(second.get("usage_in_stream", False))
     return merged
 
 
@@ -791,6 +826,9 @@ def _merge_many_ledgers(
     ``latency_ms`` / token 是**求和**（每一段都真花了钱与时间）；
     ``error`` 把各段失败原因拼起来（空的不记）；``finish_reason`` 取
     最后一段；``retried`` / ``retry_max_tokens`` 只要任一段重试过就置位。
+
+    流式读数同款：**帧数求和、间隔取最大、TTFT 取第一段拿到的**；
+    ``attempts``（真实请求数）求和——每段都是真的发出去了。
     """
     base = dict(ledgers[0]) if ledgers else {}
     latency = 0
@@ -801,6 +839,13 @@ def _merge_many_ledgers(
     errors: list[str] = []
     retried = False
     retry_max = 0
+    attempts = 0
+    attempts_seen = False
+    stream_chunks = 0
+    max_gap = 0
+    ttft: int | None = None
+    streamed = False
+    usage_in_stream = False
     for ledger in ledgers:
         latency += int(ledger.get("latency_ms") or 0)
         if ledger.get("prompt_tokens") is not None:
@@ -814,6 +859,16 @@ def _merge_many_ledgers(
         if ledger.get("retried"):
             retried = True
             retry_max = max(retry_max, int(ledger.get("retry_max_tokens") or 0))
+        if ledger.get("attempts") is not None:
+            attempts += int(ledger["attempts"])
+            attempts_seen = True
+        if ledger.get("streamed"):
+            streamed = True
+            stream_chunks += int(ledger.get("stream_chunks") or 0)
+            max_gap = max(max_gap, int(ledger.get("max_gap_ms") or 0))
+            if ttft is None and ledger.get("ttft_ms") is not None:
+                ttft = int(ledger["ttft_ms"])
+            usage_in_stream = bool(ledger.get("usage_in_stream", False))
     base["latency_ms"] = latency
     base["prompt_tokens"] = prompt_tokens if prompt_seen else None
     base["completion_tokens"] = completion_tokens if completion_seen else None
@@ -824,6 +879,14 @@ def _merge_many_ledgers(
     if retried:
         base["retried"] = True
         base["retry_max_tokens"] = retry_max
+    if attempts_seen:
+        base["attempts"] = attempts
+    if streamed:
+        base["streamed"] = True
+        base["stream_chunks"] = stream_chunks
+        base["max_gap_ms"] = max_gap
+        base["ttft_ms"] = ttft
+        base["usage_in_stream"] = usage_in_stream
     base["chunks"] = chunks
     base["chunks_failed"] = chunks_failed
     return base

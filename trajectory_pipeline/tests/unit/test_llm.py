@@ -896,6 +896,94 @@ class TestFake多轮接口:
         assert r.content is not None and r.content.startswith("<think>")
 
 
+class Test进度钩子:
+    """``LLMClient`` 的进度事件——长批「卡在第几次调用」只能靠它回答。
+
+    ⚠️ 它是**诊断通道**：事件形状要稳（外面按 ``event`` 名分流），
+    钩子自己抛异常也必须吞掉（不能成为新的失败点）。
+    """
+
+    def test_成功发call_start与attempt_end(self):
+        seen: list = []
+        c = _client(_ok("你好"))
+        c.progress = seen.append
+        assert c.chat("s", "u") == "你好"
+        assert [e["event"] for e in seen] == ["call_start", "attempt_end"]
+        assert seen[0] == {
+            "event": "call_start", "attempt": 1, "stream": False,
+            "max_tokens": 131072,
+        }
+        end = seen[1]
+        assert end["ok"] is True and end["error"] == ""
+        assert end["finish_reason"] == "stop"
+        assert end["stream"] is False
+        # 非流式没测过 TTFT ⇒ None，**不补 0**（0 是一个假读数）。
+        assert end["ttft_ms"] is None
+        assert end["stream_chunks"] == 0 and end["max_gap_ms"] == 0
+        assert isinstance(end["latency_ms"], int) and end["latency_ms"] >= 0
+
+    def test_每次重试各有一条事件(self):
+        """重试是**多次真实调用**：三条尝试要看得见三条，不是合并成一条。"""
+        c = _client(_ok("hi"), max_retries=1)
+        c._client = _Transport({}, status_code=503)
+        seen: list = []
+        c.progress = seen.append
+        assert c.chat("s", "u") is None
+        starts = [e for e in seen if e["event"] == "call_start"]
+        ends = [e for e in seen if e["event"] == "attempt_end"]
+        assert [e["attempt"] for e in starts] == [1, 2]
+        assert [e["attempt"] for e in ends] == [1, 2]
+        assert all(e["ok"] is False for e in ends)
+        assert {e["error"] for e in ends} == {"http:503"}
+
+    def test_熔断时发call_skipped(self):
+        from trajectory_pipeline.llm.client import CircuitBreaker, LLMClient
+
+        breaker = CircuitBreaker(threshold=1)
+        breaker.record_4xx(401)
+        c = LLMClient(LLMConfig(base_url="http://x", model="m"), breaker=breaker)
+        seen: list = []
+        c.progress = seen.append
+        assert c.chat("s", "u") is None
+        assert seen == [{"event": "call_skipped", "reason": "circuit_open"}]
+        assert c._client is None, "熔断时一个请求都不该发"
+
+    def test_空消息发call_skipped(self):
+        c = _client(_ok("hi"))
+        seen: list = []
+        c.progress = seen.append
+        assert c.chat_messages([]) is not None  # ChatResult
+        assert seen == [{"event": "call_skipped", "reason": "empty_messages"}]
+
+    def test_钩子抛异常不打断调用(self):
+        """写满的磁盘不该让整批精炼失败——诊断通道不能成为失败点。"""
+        def boom(_event):
+            raise OSError("disk full")
+
+        c = _client(_ok("hi"))
+        c.progress = boom
+        assert c.chat("s", "u") == "hi"
+
+    def test_客户端内部重试计入attempts(self):
+        """账上的 ``retried`` 只说**精炼层**换预算重试过；客户端自己的
+        重试不在其中——少了 ``attempts``，那条 620.9s 的调用就成了隐形
+        支出（实测：600s 超时 + 重发成功，账上 retried=0）。"""
+        c = _client(_ok("hi"), max_retries=1)
+        c._client = _Transport({}, status_code=503)
+        assert c.chat("s", "u") is None
+        assert c.last_attempts == 2
+        c2 = _client(_ok("hi"))
+        assert c2.chat("s", "u") == "hi"
+        assert c2.last_attempts == 1
+
+    def test_流式读数每次调用前清空(self):
+        c = _client(_ok("hi"))
+        c.last_stream_stats = {"streamed": True, "ttft_ms": 5}
+        assert c.chat("s", "u") == "hi"
+        # 非流式这次调用 ⇒ 空 dict；上一次的 TTFT 不能贴到这一次的账上。
+        assert c.last_stream_stats == {}
+
+
 class TestNoCredentialInSource:
     """仓库级红线：源码里不得出现任何看起来像凭据的字面量。
 

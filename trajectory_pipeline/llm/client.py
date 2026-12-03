@@ -25,10 +25,12 @@ model：异常会被打进日志和终端，那是凭据最容易泄漏的地方
 
 from __future__ import annotations
 
+import json
 import os
+import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 #: 环境变量名前缀。带 ``TRAJECTORY_`` 前缀是为了**不与存量 v1 的
 #: ``LLM_*`` 撞名**——两棵树在同一台机器上跑，共用变量名会让一次
@@ -38,6 +40,11 @@ ENV_MODEL = "TRAJECTORY_LLM_MODEL"
 ENV_API_KEY = "TRAJECTORY_LLM_API_KEY"
 ENV_TIMEOUT_S = "TRAJECTORY_LLM_TIMEOUT_S"
 ENV_MAX_TOKENS = "TRAJECTORY_LLM_MAX_TOKENS"
+#: 流式开关：``off``（默认）/ ``auto``（探测后决定）/ ``on``（强制）。
+#: 见 :data:`DEFAULT_STREAM`。
+ENV_STREAM = "TRAJECTORY_LLM_STREAM"
+#: 流式的**段间空闲**预算。见 :data:`DEFAULT_IDLE_TIMEOUT_S`。
+ENV_IDLE_TIMEOUT_S = "TRAJECTORY_LLM_IDLE_TIMEOUT_S"
 #: **熔断阈值**（H-31）。连续这么多次不可重试的 4xx ⇒ 判定「本批 LLM
 #: 不可用」⇒ 该批判分不可信、不许并池。
 ENV_CIRCUIT_THRESHOLD = "TRAJECTORY_LLM_CIRCUIT_THRESHOLD"
@@ -71,11 +78,22 @@ ENV_ESCALATE_API_KEY = "TRAJECTORY_LLM_ESCALATE_API_KEY"
 #: ``budget:`` ⇒ 精炼层那条「换大预算重试」根本不触发 ⇒ 整条作废，
 #: 报表上只多一行「失败」，看不出「预算变了」这个真正的原因。
 #:
-#: ⚠️ **300~600s 之间取 600** 的代价要说清楚：一次超时的成本是
-#: ``max_retries + 1`` 次尝试 × 600s = **1800s（30 分钟）**。
-#: 这是**最坏情况**（后端完全无响应），而正常路径远快于此。
-#: 要压这个上界只有两条路：把 ``max_retries`` 调小，或把 ``timeout_s``
-#: 用环境变量 ``TRAJECTORY_LLM_TIMEOUT_S`` 调小——**别写死在代码里**。
+#: ⚠️ **300~600s 之间取 600** 的代价要说清楚：
+#:
+#: - **非流式**（默认）：一次超时的成本是 ``max_retries + 1`` 次尝试 ×
+#:   600s = **1800s（30 分钟）**。精炼层对 ``transport:`` 还会再重试
+#:   一整轮 ⇒ 一个分段最坏 ≈ 60 分钟。
+#: - **流式**（``TRAJECTORY_LLM_STREAM=on|auto``）：卡死不再等满 600s——
+#:   段间空闲超 ``DEFAULT_IDLE_TIMEOUT_S``（300s）就断
+#:   （``transport:idle_timeout``）⇒ 最坏 ≈ 3 × 300s = **15 分钟**
+#:   （精炼层再翻一倍 ≈ 30 分钟）。
+#:   ⚠️ 但**生成得慢**的请求仍由本值收口：一个每秒吐一个 token 的请求
+#:   不会靠空闲超时自动放过 ⇒ 流式把「卡死」与「慢」分开了，两者的
+#:   处置却仍然是两个时限各管一头（空闲管卡死，总墙钟管慢）。
+#:
+#: 要压非流式的上界只有两条路：把 ``max_retries`` 调小，或把
+#: ``timeout_s`` 用环境变量 ``TRAJECTORY_LLM_TIMEOUT_S`` 调小——
+#: **别写死在代码里**。
 #:
 #: ⚠️ **与 ``per_site_timeout_s`` 的关系**：那个是 ``asyncio.wait_for``
 #: 的**站点遍历**预算，而本客户端是**同步**的 ⇒ 同步调用期间事件循环
@@ -84,6 +102,60 @@ ENV_ESCALATE_API_KEY = "TRAJECTORY_LLM_ESCALATE_API_KEY"
 #:
 #: 环境变量 ``TRAJECTORY_LLM_TIMEOUT_S`` 仍可覆盖此默认值。
 DEFAULT_TIMEOUT_S = 600.0
+
+#: **流式的段间空闲预算**（秒）：一次请求最多等这么久没有新字节。
+#:
+#: 三个时钟的分工（流式下）：
+#:
+#: - connect ≈ 10s：连不上；
+#: - 本值：排队 / 预填充太久，或生成中途静默；
+#: - :data:`DEFAULT_TIMEOUT_S`：**总墙钟**（逐行检查 ``perf_counter``）。
+#:
+#: ⚠️ **总时限拦不住一个正在阻塞的 read** ⇒ 最坏越界 = 一个空闲周期
+#: （600 + 300s 量级）。不要把它说成硬顶。
+#:
+#: ⚠️ **它必须 ≥ 健康调用的首字时间**，否则会把「慢」当成「卡」：
+#: 一次超时会被重试（重试又是一次完整生成）⇒ 又慢又贵，还把好数据
+#: 打成失败。实测（2026-12-03，E029 旁挂 57 次调用，非流式口径）：**单次
+#: 调用 p50 71.5s、p90 147.7s、最长 620.9s**（后端比历史基线慢约 5 倍）。
+#: ⇒ 取 **300s**：覆盖 p90 还留一倍余量，而真卡死（600s 一个字节没有）
+#: 会在 300s 被切断，而不是等满 600s。
+#:
+#: ⚠️ 实测（2026-12-03，同一台后端走流式）：**首字 p50 1.1s、段间间隔
+#: p50 1.2s / 最长 9.6s** ⇒ 300s 比健康值宽了两个数量级。**流式与
+#: 非流式的总耗时不可直接比**（非流式那 620.9s 里混着一次 600s 超时
+#: 重发），要判「后端变慢」得看同一口径的两批。
+#:
+#: ⚠️ 这个数**跟着后端走**：换机器/换模型要重测（症状：``idle_timeout``
+#: 频繁出现在失败原因分布里）。用 ``TRAJECTORY_LLM_IDLE_TIMEOUT_S`` 调。
+DEFAULT_IDLE_TIMEOUT_S = 300.0
+
+#: **流式默认关**（``TRAJECTORY_LLM_STREAM``）：落码时保持全链路行为
+#: 零变化；**长期稳态是跑批环境里 export** ``TRAJECTORY_LLM_STREAM=auto``。
+#:
+#: ⚠️ **代码缺省为什么保持 ``off`` 而不是 ``auto``**：
+#:
+#: ① **探测按进程缓存**（同一 base_url + model 只探一次）⇒ 生产侧成本
+#:    只有「每进程一个极小请求」，不贵。
+#: ② 但**传输层失败不缓存**（后端可能只是这一刻不可达）⇒ 单测里每次
+#:    ``chat()`` 都会去探一次**真实网络** ⇒ 套件变慢且依赖网络。翻默认
+#:    得先把一批测试显式 pin 成 ``stream=False``——那是为默认值服务的改动。
+#: ③ **传输方式会改后端的采样路径**（实测同一 prompt 两次输出不同）⇒
+#:    全局翻会让**评估链路**的判定跨批次不可比，而可比性是硬要求；
+#:    精炼旁挂是可重跑的派生物，对这条的敏感度低得多。
+#:
+#: ⇒ **能力靠环境变量开，不靠默认值开**：开关是**进程级**的，跑批环境在
+#: refine 那个进程里 export，就只作用在精炼这条路上，不用改代码就能分流。
+#:
+#: ``False`` = 永不发 ``stream``；``None`` = ``auto``（一次极小请求探测
+#: 后端能力，进程内缓存）；``True`` = 强制流式（探测只用来决定要不要
+#: ``stream_options``，不因探测失败而静默降级）。
+DEFAULT_STREAM: bool | None = False
+
+#: **进度心跳**间隔（秒）。流式下每这么久发一条 ``heartbeat``——
+#: 长批里「在生成还是卡住」就靠这个节奏回答。事件本身由调用方落盘
+#: （见 ``cmd_refine`` 的 ``_progress.jsonl``）。
+PROGRESS_HEARTBEAT_S = 5.0
 
 #: 本机 vLLM / llama.cpp 不校验 key 时占位用。**不是**真实凭据。
 NO_KEY = "not-needed"
@@ -391,6 +463,14 @@ class LLMConfig:
     max_retries: int = 2
     temperature: float = 0.0
     max_tokens: int = DEFAULT_MAX_TOKENS
+    #: 流式开关：``False`` = 永不发 ``stream``；``None`` = ``auto``（探测
+    #: 后端能力后决定）；``True`` = 强制流式。默认见
+    #: :data:`DEFAULT_STREAM`（**关**）。
+    stream: bool | None = DEFAULT_STREAM
+    #: 流式的**段间空闲**预算（秒）。⚠️ 总时限仍是 :attr:`timeout_s`——
+    #: 两个都要有：只有空闲预算的话，一个每秒吐一个 token 的请求可以跑
+    #: 几小时；只有总时限的话，卡死要等满 600s 才被发现。
+    idle_timeout_s: float = DEFAULT_IDLE_TIMEOUT_S
     #: **熔断阈值**（H-31）。连续这么多次不可重试的 4xx ⇒ 熔断。
     #: 客户端**不自带**这个判据——它由批次层建的 :class:`CircuitBreaker`
     #: 持有（一个批次一个），配置里的这个数只是它的**默认值**。
@@ -447,6 +527,40 @@ class LLMConfig:
             raise LLMUnavailable(f"{ENV_MAX_TOKENS}={raw_tokens!r} 不是整数") from exc
         if tokens <= 0:
             raise LLMUnavailable(f"{ENV_MAX_TOKENS}={tokens} 必须为正")
+        raw_stream = (e.get(ENV_STREAM) or "").strip().lower()
+        if raw_stream in ("", "off", "0", "false"):
+            stream: bool | None = False
+        elif raw_stream == "auto":
+            stream = None
+        elif raw_stream in ("on", "1", "true"):
+            stream = True
+        else:
+            # 猜一个的后果是「以为开了流式」或「以为关了」，两种都不报错。
+            raise LLMUnavailable(
+                f"{ENV_STREAM}={raw_stream!r} 只能是 off / auto / on"
+            )
+        raw_idle = (e.get(ENV_IDLE_TIMEOUT_S) or "").strip()
+        try:
+            # 缺省值**跟着总时限收口**（min）：把 TIMEOUT_S 调到 1 做快速
+            # 失败测试是常见操作，不该再被迫配一个 idle。显式配置比总时限
+            # 还长仍然报错——那是真矛盾。
+            idle = (
+                float(raw_idle) if raw_idle
+                else min(DEFAULT_IDLE_TIMEOUT_S, timeout)
+            )
+        except ValueError as exc:
+            raise LLMUnavailable(
+                f"{ENV_IDLE_TIMEOUT_S}={raw_idle!r} 不是数字"
+            ) from exc
+        if idle <= 0:
+            raise LLMUnavailable(f"{ENV_IDLE_TIMEOUT_S}={idle} 必须为正")
+        if idle > timeout:
+            # 空闲预算比总时限还长 ⇒ 总时限永远先到 ⇒ 配置自相矛盾。
+            raise LLMUnavailable(
+                f"{ENV_IDLE_TIMEOUT_S}={idle} 不能大于 "
+                f"{ENV_TIMEOUT_S}={timeout}：空闲预算比总时限还长，"
+                f"总时限永远先到"
+            )
         raw_cb = (e.get(ENV_CIRCUIT_THRESHOLD) or "").strip()
         try:
             threshold = int(raw_cb) if raw_cb else CIRCUIT_BREAKER_THRESHOLD
@@ -462,6 +576,8 @@ class LLMConfig:
             api_key=(e.get(ENV_API_KEY) or "").strip() or NO_KEY,
             timeout_s=timeout,
             max_tokens=tokens,
+            stream=stream,
+            idle_timeout_s=idle,
             circuit_breaker_threshold=threshold,
         )
 
@@ -518,8 +634,142 @@ class LLMConfig:
             )
         kwargs: dict[str, Any] = {}
         if base is not None:
-            kwargs.update(timeout_s=base.timeout_s, max_tokens=base.max_tokens)
+            # 升配后端接的是同一类请求：超时/输出预算/**流式开关与空闲
+            # 预算**都继承主后端——升配侧比主侧更松或更严都会让同一批
+            # 里的账不可比。
+            kwargs.update(
+                timeout_s=base.timeout_s,
+                max_tokens=base.max_tokens,
+                stream=base.stream,
+                idle_timeout_s=base.idle_timeout_s,
+            )
         return cls(base_url=base_url, model=model, api_key=api_key, **kwargs)
+
+
+@dataclass(frozen=True, slots=True)
+class StreamSupport:
+    """后端流式能力（一次探测的结论）。
+
+    ⚠️ ``usage`` 与 ``supported`` 是**两个事实**：后端能流式不等于它会
+    在流里回 ``usage``。后者决定账本里有没有 token 数——没探到就不发
+    ``stream_options``，宁可记 ``None``，也不换一个 400。
+    """
+
+    supported: bool
+    usage: bool = False
+    #: 不支持时的原因码（``off`` / ``json_only`` / ``http:400`` /
+    #: ``transport:...``）。排障用，不进任何账本。
+    reason: str = ""
+
+
+#: 进程内能力缓存：``(base_url, model) -> StreamSupport``。
+#:
+#: 为什么缓存：能力是**部署属性**（同一台机器同一个模型），不是每次
+#: 调用的变量；每个 ``LLMClient`` 是每 task 一个，不缓存就等于一批里
+#: 每题探一次。进程重启重探（后端换了配置要重启进程才生效）。
+#:
+#: ⚠️ **传输层失败不缓存**：后端可能只是这一刻不可达，缓存住就把整批
+#: 的流式能力永久降级了——那正是「一次抖动毁掉一批数据」的形状。
+_STREAM_SUPPORT: dict[tuple[str, str], StreamSupport] = {}
+_STREAM_SUPPORT_LOCK = threading.Lock()
+
+
+def probe_stream_support(
+    cfg: LLMConfig,
+    *,
+    timeout_s: float | None = None,
+) -> StreamSupport:
+    """用一次极小请求探测后端是否支持 SSE 流式（以及 usage 尾帧）。
+
+    - **不走熔断、不重试、不记任何账**：探测失败只说明「这次没探明白」，
+      不是后端坏了，更不该推进熔断计数。
+    - 先带 ``stream_options.include_usage``；后端不认这个字段（400/422）
+      就去掉再探一次——「能流式」与「流里给 usage」是两件事。
+    - ``max_tokens=1``：推理模型的思考会吃光预算、正文为空，**这不影响
+      判定**——这里只关心 HTTP 形态（SSE / JSON / 4xx），不关心内容。
+    """
+    try:
+        import httpx
+    except ImportError as exc:  # pragma: no cover - 环境问题
+        raise LLMUnavailable("需要 httpx>=0.27") from exc
+    read = timeout_s if timeout_s is not None else min(30.0, cfg.idle_timeout_s)
+    timeout = httpx.Timeout(
+        connect=min(10.0, read), read=read, write=10.0, pool=10.0,
+    )
+    base: dict[str, Any] = {
+        "model": cfg.model,
+        "messages": [{"role": "user", "content": "ping"}],
+        "temperature": 0.0,
+        "max_tokens": 1,
+        "stream": True,
+    }
+    headers = {"Content-Type": "application/json"}
+    if cfg.api_key and cfg.api_key != NO_KEY:
+        headers["Authorization"] = f"Bearer {cfg.api_key}"
+    for with_usage in (True, False):
+        payload = dict(base)
+        if with_usage:
+            payload["stream_options"] = {"include_usage": True}
+        try:
+            with httpx.Client(timeout=timeout) as c:
+                resp = c.post(cfg.endpoint, json=payload, headers=headers)
+        except Exception as exc:
+            return StreamSupport(False, False, f"transport:{type(exc).__name__}")
+        if resp.status_code >= 500:
+            return StreamSupport(False, False, f"http:{resp.status_code}")
+        if resp.status_code >= 400:
+            # 只有 400/422 可能是「不认 stream_options」；401/404 去掉
+            # 那个字段也一样，再探一次纯属浪费。
+            if with_usage and resp.status_code in (400, 422):
+                continue
+            return StreamSupport(False, False, f"http:{resp.status_code}")
+        if _is_json_response(resp):
+            # 后端/代理忽略了 stream，整份 JSON 回包 ⇒ 按不支持处理，
+            # 走非流式（非流式解析路径已经验证过）。
+            return StreamSupport(False, False, "json_only")
+        text = resp.text or ""
+        if "data:" not in text:
+            return StreamSupport(False, False, "no_sse")
+        return StreamSupport(True, _saw_usage_frame(text), "")
+    return StreamSupport(False, False, "http:400")
+
+
+def _saw_usage_frame(text: str) -> bool:
+    """SSE 正文里有没有一帧带 ``usage``（探测用，宽松解析）。"""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("data:"):
+            continue
+        chunk = line[5:].strip()
+        if not chunk or chunk == "[DONE]":
+            continue
+        try:
+            obj = json.loads(chunk)
+        except ValueError:
+            continue
+        if isinstance(obj, Mapping) and obj.get("usage") is not None:
+            return True
+    return False
+
+
+def _retryable(error: str) -> bool:
+    """这个失败码值不值得重试（与旧控制流**逐字等价**，只是显式化）。
+
+    - ``transport:`` ⇒ 重试（连接抖动 / 超时 / 后端重启）；
+    - ``http:5xx`` ⇒ 重试（后端过载 / 崩溃）；
+    - ``http:4xx`` ⇒ **不重试**（401 key 错 / 404 模型名错 / 400 参数错，
+      重发结果一样），含 408/429：它们由熔断阈值豁免，但等一个超时不如
+      让批次继续；
+    - ``budget:`` / ``shape:`` ⇒ **不重试**（换预算、重发都改不了结论）。
+    """
+    if error.startswith("transport:"):
+        return True
+    if error.startswith("http:"):
+        try:
+            return int(error.split(":", 1)[1]) >= 500
+        except ValueError:
+            return False
+    return False
 
 
 class LLMClient:
@@ -535,6 +785,7 @@ class LLMClient:
         cfg: LLMConfig,
         *,
         breaker: CircuitBreaker | None = None,
+        progress: Callable[[Mapping[str, Any]], None] | None = None,
     ) -> None:
         self.cfg = cfg
         self._client: Any = None  # 懒建，见 _ensure_client
@@ -573,9 +824,81 @@ class LLMClient:
         #: 语义：**每次调用前清空**；只有真的读到响应体才写值
         #: （传输失败 / 4xx / 熔断 ⇒ 空串）。
         self.last_finish_reason: str = ""
+        #: **进度钩子**（可选）。每次尝试的开始 / 结束发一条事件。
+        #:
+        #: 为什么要有它：长批跑到一半「卡在第几次调用」只能靠这个通道
+        #: 回答——旁挂是**整份档案算完才写**（中途不落半份），stdout 被
+        #: 重定向时又是块缓冲，两者叠加就是「进程活着，但外面一无所知」。
+        #:
+        #: ⚠️ **钩子抛异常必须吞掉**：诊断通道坏了不能打断批次。
+        self.progress = progress
+        #: **最近一次调用的流式读数**（空 dict = 没走流式）。
+        #:
+        #: ``{"streamed", "ttft_ms", "stream_chunks", "max_gap_ms",
+        #: "usage_in_stream"}``。
+        #: ⚠️ ``stream_chunks`` = **收到的 data 帧数**（含思考帧——思考帧读进来就丢，
+        #: 只算活性）；``ttft_ms`` = 第一个字节到达的时间（流式下通常只有
+        #: 预填充那几秒，**不含**整段生成）。
+        #: ``usage_in_stream`` 说的是「流里收到了 usage 帧」——False ⇒ 账本
+        #: 的 token 数会是 ``None``（没要或没给），不是 0。
+        #: 由 :meth:`_exchange` 每次调用前清空；账本只在 ``streamed`` 为真时
+        #: 抄进 ``llm_calls[]``——**缺键 = 非流式**，那是一个事实，不是缺数据。
+        self.last_stream_stats: dict[str, Any] = {}
+        #: **最近一次调用真正发了几个 HTTP 请求**（含客户端内部重试）。
+        #:
+        #: 为什么单独记：账本里的 ``retried`` 只说「精炼层换预算重试过」，
+        #: **客户端自己的重试不在其中**——2026-12-03 实测：一条 620.9s 的
+        #: 调用**推算**是「600s 超时 + 重发成功」（按 600s 超时 + 2s 退避
+        #: + 成功的重发推算），而当时账上 ``retried`` 是 0 ⇒ 「57 次请求」
+        #: 少算了真实发出的请求数，多花的那 620s 在账上**看不出来**。
+        #: 这个字段补的就是那一段——**下次它就是实测而不是推算**。
+        self.last_attempts: int = 0
 
     def __repr__(self) -> str:
         return f"LLMClient({self.cfg!r})"
+
+    def _emit(self, event: str, **fields: Any) -> None:
+        """发一条进度事件。**钩子异常一律吞掉**。
+
+        这个通道是给运营看「卡在哪」的，它自己不能成为新的失败点——
+        一个写满的磁盘不该让整批精炼失败。事件的形状见
+        :meth:`_emit_attempt_end` 与 ``cmd_refine`` 的进度日志。
+        """
+        if self.progress is None:
+            return
+        try:
+            self.progress({"event": event, **fields})
+        except Exception:  # noqa: BLE001 - 诊断通道不得打断批次
+            return
+
+    def _emit_attempt_end(
+        self,
+        *,
+        attempt: int,
+        started: float,
+        error: str,
+        finish_reason: str = "",
+    ) -> None:
+        """一次尝试结束时的事件（成功与失败都发）。
+
+        ``latency_ms`` 是**本次尝试**的耗时（不是整个 ``chat``）——重试时
+        外面看到的是三条，而不是一条被拉长的账。流式读数从
+        :attr:`last_stream_stats` 取；非流式时 ``ttft_ms`` 为 ``None``、
+        ``stream_chunks`` / ``max_gap_ms`` 为 0。
+        """
+        stats = self.last_stream_stats
+        self._emit(
+            "attempt_end",
+            attempt=attempt,
+            ok=not error,
+            error=error,
+            latency_ms=int((time.perf_counter() - started) * 1000),
+            stream=bool(stats.get("streamed")),
+            ttft_ms=stats.get("ttft_ms"),
+            stream_chunks=int(stats.get("stream_chunks") or 0),
+            max_gap_ms=int(stats.get("max_gap_ms") or 0),
+            finish_reason=finish_reason,
+        )
 
     # ── 能力自述 ──────────────────────────────────────────────────
 
@@ -697,9 +1020,15 @@ class LLMClient:
         # 「最近一次调用后端回了什么」，而失败路径大多拿不到响应体 ⇒
         # 留着上一次的 ``"length"`` 会把「这一次正常」说成「这一次被截断」。
         self.last_finish_reason = ""
+        # 流式读数同款：不重置就会把上一次的 TTFT / 帧数贴到这一次的账上。
+        self.last_stream_stats = {}
+        # 客户端内部重试**真实发出了几个请求**——账本要看得见（见
+        # :attr:`last_attempts`）。
+        self.last_attempts = 0
         if not messages:
             # 调用方的装配错误，不是后端的问题。发一次 90s 超时只为
             # 换一个 400，不值。
+            self._emit("call_skipped", reason="empty_messages")
             return None, None, "shape:empty_messages"
         if self.breaker.open:
             # ⚠️ **熔断已打开 ⇒ 一个请求都不发**（H-31 · all80 事故 P1-3）。
@@ -715,6 +1044,7 @@ class LLMClient:
             # ⇒ 返回 ``None`` + ``circuit:open``，而 ``circuit:open``
             # 会原样进 ``llm_calls[].error`` ⇒ 读档的人看得见
             # 「**不是判不了，是熔断了**」。
+            self._emit("call_skipped", reason="circuit_open")
             return None, None, "circuit:open"
         payload = {
             "model": self.cfg.model,
@@ -726,74 +1056,341 @@ class LLMClient:
         if self.cfg.api_key and self.cfg.api_key != NO_KEY:
             headers["Authorization"] = f"Bearer {self.cfg.api_key}"
 
+        # 走不走流式是**本次调用**的决定；探测结果进程内缓存（见
+        # :func:`probe_stream_support`）。``stream=off`` 时零开销。
+        support = self._stream_support()
         error = ""
         for attempt in range(self.cfg.max_retries + 1):
+            attempt_started = time.perf_counter()
+            self.last_attempts = attempt + 1
+            self._emit(
+                "call_start",
+                attempt=attempt + 1,
+                stream=support.supported,
+                max_tokens=payload["max_tokens"],
+            )
             try:
-                resp = self._ensure_client().post(
-                    self.cfg.endpoint, json=payload, headers=headers
-                )
-            except Exception as exc:
-                # 传输层异常：连接失败/超时/DNS/后端进程挂了。重试有意义。
-                # 只留异常**类型名**——httpx 的异常串里可能带 URL 里的
-                # 查询参数，而 key 有时被塞在 URL 上而不是 header 里。
-                error = f"transport:{type(exc).__name__}"
-            else:
-                if resp.status_code >= 400:
-                    error = f"http:{resp.status_code}"
-                    # 4xx 与 5xx 都不重试，但原因不同：
-                    #   4xx = 请求本身的问题（401 key 错、404 模型名错、400 参数错），
-                    #         再发一次结果一样，纯烧时间。
-                    #   5xx = 后端过载/崩溃，重试有机会成。
-                    if resp.status_code < 500:
-                        # ⚠️ **记一次熔断计数**（H-31）。4xx 不重试是对的，
-                        # 但**「不再发」也要有**——否则 401 期间每一道题
-                        # 都各发一次（all80：170 次）。
-                        self.breaker.record_4xx(resp.status_code)
-                        return None, None, error
+                if support.supported:
+                    content, usage, error, stats = self._attempt_stream(
+                        payload, headers, support,
+                    )
                 else:
-                    try:
-                        data = resp.json()
-                        usage = _usage_of(data)
-                        content, finish = _content_of(data)
-                    except _BudgetExhausted as exc:
-                        # 预算用尽：**换参数就能好**，所以不重试同一请求
-                        # （重发一次还是同一个预算、还是空）。给的是能照着
-                        # 做的提示，不是异常类名。
-                        error = f"budget:{exc}"
-                        # ``finish_reason`` 照样记（响应体确实回了 length），
-                        # 它是「为什么空」的证据，不是一次成功。
-                        self.last_finish_reason = "length"
-                        return None, None, error
-                    except (
-                        ValueError, KeyError, IndexError, TypeError,
-                        # ``choices[0]`` 不是 Mapping（后端回了 list/str/None）时
-                        # ``choice.get`` 抛的是它——漏了这个类就等于让畸形响应
-                        # **击穿** fail-closed：``_exchange`` 不接住，异常一路冒到
-                        # ``_visit_guarded`` / ``decide`` 的宽 except 里，收成站点
-                        # unresolved，而不是「这次没判出来」。
-                        AttributeError,
-                    ) as exc:
-                        # 后端回了 200 但内容结构不对。**不重试**：
-                        # 解析失败几乎总是源于模型稳定输出的某种坏格式，
-                        # 再问一次它还是那样，重试只是把 30s 超时翻倍。
-                        error = f"shape:{type(exc).__name__}"
-                        return None, None, error
-                    # ⚠️ **成功 ⇒ 连续失败计数清零**（后端恢复了）。
-                    # 放在解析之后：拿到内容才算「这次成功」。
-                    self.breaker.record_ok()
-                    # ⚠️ **成功也可能是「被截断的成功」**（H-41）：
-                    # ``finish_reason="length"`` 且正文非空 ⇒ 内容在半截
-                    # 处停了。它**不算失败**（返回行为一字不动），
-                    # 但必须**进账本**——否则「输出被截断」与「输出完整」
-                    # 在报表上长得一模一样。
-                    self.last_finish_reason = finish
-                    return content, usage, ""
+                    content, usage, error, stats = self._attempt_post(
+                        payload, headers,
+                    )
+            except Exception as exc:      # pragma: no cover - 兜底
+                # 两个 ``_attempt_*`` 都已把失败折成返回值；漏到这里的
+                # 只剩没预料的装配错误。仍按传输层失败处理：重试有意义，
+                # 且不把整批带崩（模块头第 1 条）。
+                content, usage = None, None
+                stats = {}
+                error = f"transport:{type(exc).__name__}"
+            self._merge_stream_stats(stats)
+            self._emit_attempt_end(
+                attempt=attempt + 1,
+                started=attempt_started,
+                error=error,
+                finish_reason=self.last_finish_reason,
+            )
+            if not error:
+                return content, usage, ""
+            if not _retryable(error):
+                return None, None, error
             if attempt < self.cfg.max_retries:
                 time.sleep(min(2.0 * (attempt + 1), 5.0))
 
         # 重试用尽。返回 None 而不是抛异常：调用方（感知层 / agent 循环）
         # 的契约是 I4 fail-closed，它需要「判不出来」这个信号。
         return None, None, error
+
+    def _attempt_post(
+        self,
+        payload: Mapping[str, Any],
+        headers: Mapping[str, str],
+    ) -> tuple[str | None, dict[str, int] | None, str, dict[str, Any]]:
+        """非流式的一次尝试：失败折成 ``error`` 码，**不抛**。
+
+        ``error`` 为空串 = 成功。返回的 stats 恒为 ``{}``——非流式没有
+        可测的中间读数，账本据此区分「没走流式」与「流式但没测到」。
+        """
+        try:
+            resp = self._ensure_client().post(
+                self.cfg.endpoint, json=payload, headers=headers,
+            )
+        except Exception as exc:
+            # 传输层异常：连接失败/超时/DNS/后端进程挂了。重试有意义。
+            # 只留异常**类型名**——httpx 的异常串里可能带 URL 里的
+            # 查询参数，而 key 有时被塞在 URL 上而不是 header 里。
+            return None, None, f"transport:{type(exc).__name__}", {}
+        if resp.status_code >= 400:
+            error = f"http:{resp.status_code}"
+            # 4xx 与 5xx 都不重试，但原因不同：
+            #   4xx = 请求本身的问题（401 key 错、404 模型名错、400 参数错），
+            #         再发一次结果一样，纯烧时间。
+            #   5xx = 后端过载/崩溃，重试有机会成。
+            if resp.status_code < 500:
+                # ⚠️ **记一次熔断计数**（H-31）。4xx 不重试是对的，
+                # 但**「不再发」也要有**——否则 401 期间每一道题
+                # 都各发一次（all80：170 次）。
+                self.breaker.record_4xx(resp.status_code)
+            return None, None, error, {}
+        try:
+            data = resp.json()
+            usage = _usage_of(data)
+            content, finish = _content_of(data)
+        except _BudgetExhausted as exc:
+            # 预算用尽：**换参数就能好**，所以不重试同一请求
+            # （重发一次还是同一个预算、还是空）。给的是能照着
+            # 做的提示，不是异常类名。
+            #
+            # ``finish_reason`` 照样记（响应体确实回了 length），
+            # 它是「为什么空」的证据，不是一次成功。
+            self.last_finish_reason = "length"
+            return None, None, f"budget:{exc}", {}
+        except (
+            ValueError, KeyError, IndexError, TypeError,
+            # ``choices[0]`` 不是 Mapping（后端回了 list/str/None）时
+            # ``choice.get`` 抛的是它——漏了这个类就等于让畸形响应
+            # **击穿** fail-closed：``_exchange`` 不接住，异常一路冒到
+            # ``_visit_guarded`` / ``decide`` 的宽 except 里，收成站点
+            # unresolved，而不是「这次没判出来」。
+            AttributeError,
+        ) as exc:
+            # 后端回了 200 但内容结构不对。**不重试**：
+            # 解析失败几乎总是源于模型稳定输出的某种坏格式，
+            # 再问一次它还是那样，重试只是把 30s 超时翻倍。
+            return None, None, f"shape:{type(exc).__name__}", {}
+        # ⚠️ **成功 ⇒ 连续失败计数清零**（后端恢复了）。
+        # 放在解析之后：拿到内容才算「这次成功」。
+        self.breaker.record_ok()
+        # ⚠️ **成功也可能是「被截断的成功」**（H-41）：
+        # ``finish_reason="length"`` 且正文非空 ⇒ 内容在半截
+        # 处停了。它**不算失败**（返回行为一字不动），
+        # 但必须**进账本**——否则「输出被截断」与「输出完整」
+        # 在报表上长得一模一样。
+        self.last_finish_reason = finish
+        return content, usage, "", {}
+
+    def _attempt_stream(
+        self,
+        payload: Mapping[str, Any],
+        headers: Mapping[str, str],
+        support: StreamSupport,
+    ) -> tuple[str | None, dict[str, int] | None, str, dict[str, Any]]:
+        """流式的一次尝试：SSE 逐帧累积。失败折成 ``error`` 码，**不抛**。
+
+        三个时钟：connect 10s、段间空闲 ``idle_timeout_s``（httpx read）、
+        总墙钟 ``timeout_s``（逐行检查）。⚠️ 总时限拦不住一个正在阻塞的
+        read ⇒ 最坏越界一个空闲周期。
+
+        ⚠️ **``reasoning_content`` / ``reasoning`` 读进来就丢**：仓库红线
+        不保存 raw CoT；这里的「读」只用于判活性（收到字节 ⇒ 后端在跑）。
+        """
+        stats: dict[str, Any] = {
+            "streamed": True,
+            "ttft_ms": None,
+            "stream_chunks": 0,
+            "max_gap_ms": 0,
+            "usage_in_stream": False,
+        }
+        started = time.perf_counter()
+        last_line_at = started
+        next_beat = started + PROGRESS_HEARTBEAT_S
+        parts: list[str] = []
+        chars = 0
+        finish = ""
+        usage: dict[str, int] | None = None
+        saw_done = False
+        body = dict(payload)
+        body["stream"] = True
+        if support.usage:
+            # 只有探测确认过才加：不确定就不发，宁可 token 数记 None。
+            body["stream_options"] = {"include_usage": True}
+        timeout = self._stream_timeout()
+        try:
+            with self._ensure_client().stream(
+                "POST", self.cfg.endpoint, json=body, headers=headers,
+                timeout=timeout,
+            ) as resp:
+                if resp.status_code >= 400:
+                    error = f"http:{resp.status_code}"
+                    if resp.status_code < 500:
+                        self.breaker.record_4xx(resp.status_code)
+                    return None, None, error, stats
+                if _is_json_response(resp):
+                    # 后端/代理忽略了 stream：整份 JSON 照常解析。探测没
+                    # 覆盖到的路径（例如网关按请求改写）也不该整批失败。
+                    stats["streamed"] = False
+                    stats["ttft_ms"] = None
+                    try:
+                        data = resp.json()
+                        usage = _usage_of(data)
+                        content, finish = _content_of(data)
+                    except _BudgetExhausted as exc:
+                        self.last_finish_reason = "length"
+                        return None, None, f"budget:{exc}", stats
+                    except (
+                        ValueError, KeyError, IndexError, TypeError,
+                        AttributeError,
+                    ) as exc:
+                        return None, None, f"shape:{type(exc).__name__}", stats
+                    self.breaker.record_ok()
+                    self.last_finish_reason = finish
+                    return content, usage, "", stats
+                for line in resp.iter_lines():
+                    now = time.perf_counter()
+                    if now - started > self.cfg.timeout_s:
+                        return None, None, "transport:total_timeout", stats
+                    # 任何一行（含 SSE 注释/心跳帧）都算活性——判的是
+                    # 「后端还活着吗」，不是「这一行有没有正文」。
+                    if stats["ttft_ms"] is None:
+                        stats["ttft_ms"] = int((now - started) * 1000)
+                        self._emit("first_byte", ttft_ms=stats["ttft_ms"])
+                    gap_ms = int((now - last_line_at) * 1000)
+                    last_line_at = now
+                    if gap_ms > stats["max_gap_ms"]:
+                        stats["max_gap_ms"] = gap_ms
+                    if now >= next_beat:
+                        next_beat = now + PROGRESS_HEARTBEAT_S
+                        self._emit(
+                            "heartbeat",
+                            elapsed_ms=int((now - started) * 1000),
+                            stream_chunks=stats["stream_chunks"],
+                            chars=chars,
+                            gap_ms=gap_ms,
+                        )
+                    text = line.strip()
+                    if not text or text.startswith(":"):
+                        continue          # 注释 / keep-alive
+                    if not text.startswith("data:"):
+                        continue          # event: / id: 等非数据帧
+                    chunk = text[5:].strip()
+                    if chunk == "[DONE]":
+                        saw_done = True
+                        break
+                    try:
+                        obj = json.loads(chunk)
+                    except ValueError:
+                        # 分帧/代理问题，**不是**模型输出的问题（模型
+                        # 正文里的坏 JSON 由 schema_parse 管）⇒ 可重试。
+                        return None, None, "transport:malformed_sse", stats
+                    if not isinstance(obj, Mapping):
+                        return None, None, "transport:malformed_sse", stats
+                    stats["stream_chunks"] += 1
+                    if obj.get("usage") is not None:
+                        got = _usage_mapping(obj.get("usage"))
+                        if got is not None:
+                            usage = got
+                            stats["usage_in_stream"] = True
+                    choices = obj.get("choices")
+                    if choices is None:
+                        # usage-only 帧（个别 OpenAI 兼容后端省略 choices）
+                        # ——已经收过 usage，这一帧没有正文可拼。
+                        continue
+                    if isinstance(choices, (str, bytes)) or not isinstance(
+                        choices, Sequence
+                    ):
+                        return None, None, "transport:malformed_sse", stats
+                    for choice in choices:
+                        if not isinstance(choice, Mapping):
+                            continue
+                        delta = choice.get("delta")
+                        if isinstance(delta, Mapping):
+                            # ⚠️ 只取 ``delta.content``；``reasoning_content``
+                            # / ``reasoning`` **刻意不读**（红线）。
+                            piece = delta.get("content")
+                            if isinstance(piece, str) and piece:
+                                parts.append(piece)
+                                chars += len(piece)
+                        reason = choice.get("finish_reason")
+                        if reason:
+                            finish = str(reason)
+        except Exception as exc:
+            name = type(exc).__name__
+            # httpx 的 read（idle）超时单独给一个码：它与总时限同属
+            # ``transport:*timeout*`` 分类，但排障时要能分开「多久没
+            # 字节」与「总墙钟到了」。
+            error = (
+                "transport:idle_timeout" if name == "ReadTimeout"
+                else f"transport:{name}"
+            )
+            return None, None, error, stats
+
+        if not saw_done and not finish:
+            # 连接被关掉但既没有 ``finish_reason`` 也没有 ``[DONE]``：
+            # 可能是代理截断。**绝不把半截当成功**。
+            return None, None, "transport:incomplete_stream", stats
+        content = "".join(parts)
+        if not content.strip():
+            if finish == "length":
+                exc = _BudgetExhausted(
+                    f"max_tokens 用尽（finish_reason=length，content 为空）；"
+                    f"调大 {ENV_MAX_TOKENS}"
+                )
+                self.last_finish_reason = "length"
+                return None, None, f"budget:{exc}", stats
+            return None, None, "shape:ValueError", stats
+        self.breaker.record_ok()
+        self.last_finish_reason = finish
+        return content, usage, "", stats
+
+    def _merge_stream_stats(self, stats: Mapping[str, Any]) -> None:
+        """把一次尝试的读数并进 :attr:`last_stream_stats`。
+
+        ``chat`` 内部可能重试，账本描述的是**整次调用**：帧数求和、
+        最大间隔取最大、TTFT 取**第一次拿到的**（重试的「首字」不是这次
+        调用多久看到第一个字），``usage_in_stream`` 以最后一次为准。
+        """
+        if not stats:
+            return
+        current = self.last_stream_stats
+        if not current:
+            self.last_stream_stats = dict(stats)
+            return
+        current["streamed"] = bool(
+            current.get("streamed") or stats.get("streamed")
+        )
+        if current.get("ttft_ms") is None:
+            current["ttft_ms"] = stats.get("ttft_ms")
+        current["stream_chunks"] = int(current.get("stream_chunks") or 0) + int(
+            stats.get("stream_chunks") or 0
+        )
+        current["max_gap_ms"] = max(
+            int(current.get("max_gap_ms") or 0),
+            int(stats.get("max_gap_ms") or 0),
+        )
+        current["usage_in_stream"] = bool(stats.get("usage_in_stream", False))
+
+    def _stream_support(self) -> StreamSupport:
+        """本次调用走不走流式（能力探测在**进程内**只做一次）。"""
+        if self.cfg.stream is False:
+            return StreamSupport(False, False, "off")
+        key = (self.cfg.base_url, self.cfg.model)
+        with _STREAM_SUPPORT_LOCK:
+            cached = _STREAM_SUPPORT.get(key)
+            if cached is None:
+                cached = probe_stream_support(self.cfg)
+                # 传输层失败不缓存：一刻不可达不等于这个后端不支持流式。
+                if not cached.reason.startswith("transport:"):
+                    _STREAM_SUPPORT[key] = cached
+        if self.cfg.stream is True:
+            # 显式 on：不因探测失败而静默降级（那是把配置错误藏起来）。
+            # 但 usage 只信探测——不确定就不发 stream_options。
+            return StreamSupport(True, cached.usage, "on")
+        return cached
+
+    def _stream_timeout(self) -> Any:
+        """流式请求的 httpx 超时对象（connect 短、read = 空闲预算）。"""
+        try:
+            import httpx
+        except ImportError as exc:  # pragma: no cover - 环境问题
+            raise LLMUnavailable("需要 httpx>=0.27") from exc
+        return httpx.Timeout(
+            connect=min(10.0, self.cfg.idle_timeout_s),
+            read=self.cfg.idle_timeout_s,
+            write=10.0,
+            pool=10.0,
+        )
 
     def _ensure_client(self) -> Any:
         if self._client is None:
@@ -842,6 +1439,24 @@ def _content_of(data: Any) -> tuple[str, str]:
     return content, str(finish or "")
 
 
+def _usage_mapping(raw: Any) -> dict[str, int] | None:
+    """``usage`` 字段 → 两个 token 计数。**取不到就 None，不补零。**
+
+    单拆出来是给流式尾帧用的：vLLM 的最后一帧形如
+    ``{"choices": [], "usage": {...}}``，与非流式的 ``data["usage"]``
+    是同一份结构，解析口径必须**只有一份**。
+    """
+    if not isinstance(raw, Mapping):
+        return None
+    out: dict[str, int] = {}
+    for key in ("prompt_tokens", "completion_tokens"):
+        value = raw.get(key)
+        if isinstance(value, bool) or not isinstance(value, int):
+            continue
+        out[key] = value
+    return out or None
+
+
 def _usage_of(data: Any) -> dict[str, int] | None:
     """从响应里取 token 计数。**取不到就 None，不补零。**
 
@@ -858,16 +1473,52 @@ def _usage_of(data: Any) -> dict[str, int] | None:
     """
     if not isinstance(data, Mapping):
         return None
-    raw = data.get("usage")
-    if not isinstance(raw, Mapping):
-        return None
-    out: dict[str, int] = {}
-    for key in ("prompt_tokens", "completion_tokens"):
-        value = raw.get(key)
-        if isinstance(value, bool) or not isinstance(value, int):
-            continue
-        out[key] = value
-    return out or None
+    return _usage_mapping(data.get("usage"))
+
+
+def call_ledger_fields(client: Any) -> dict[str, Any]:
+    """把客户端的账本读数折成**公共字段**（``llm_calls[]`` 的四个副本共用）。
+
+    为什么共用一份：``llm_calls[]`` 有四个副本（agent 循环 / 感知 /
+    writer / 精炼），各自抄一遍字段早晚会漂——同一后端在精炼账里有
+    TTFT、在感知账里没有，跨模块就比不了。
+
+    ⚠️ **缺键 = 没测到**，不补 0：
+
+    - ``attempts``：真正打出去的 HTTP 请求数（含客户端内部重试）；
+    - ``streamed`` / ``ttft_ms`` / ``max_gap_ms`` / ``stream_chunks`` /
+      ``usage_in_stream``：只有走过流式才有（缺键 = 非流式）。
+
+    token 数仍按老口径 ``None``（后端没给），不是 0。
+    """
+    usage = getattr(client, "last_usage", None) or {}
+    fields: dict[str, Any] = {
+        "latency_ms": int(getattr(client, "last_latency_ms", 0) or 0),
+        "prompt_tokens": usage.get("prompt_tokens"),
+        "completion_tokens": usage.get("completion_tokens"),
+        "error": str(getattr(client, "last_call_error", "") or ""),
+    }
+    attempts = int(getattr(client, "last_attempts", 0) or 0)
+    if attempts > 0:
+        fields["attempts"] = attempts
+    stats = getattr(client, "last_stream_stats", None) or {}
+    if stats.get("streamed"):
+        fields["streamed"] = True
+        fields["ttft_ms"] = stats.get("ttft_ms")
+        fields["max_gap_ms"] = int(stats.get("max_gap_ms") or 0)
+        fields["stream_chunks"] = int(stats.get("stream_chunks") or 0)
+        fields["usage_in_stream"] = bool(stats.get("usage_in_stream", False))
+    return fields
+
+
+def _is_json_response(resp: Any) -> bool:
+    """响应是不是整份 JSON（而不是 SSE）。
+
+    后端或中间代理可能忽略 ``stream: true`` 直接回 JSON——不认这一条
+    就会把一整份合法响应当坏 SSE 解析掉，整批落 ``shape:``。
+    """
+    ctype = str(resp.headers.get("content-type", "")).lower()
+    return "application/json" in ctype or "text/json" in ctype
 
 
 def probe(cfg: LLMConfig, timeout_s: float = 5.0) -> dict[str, Any]:

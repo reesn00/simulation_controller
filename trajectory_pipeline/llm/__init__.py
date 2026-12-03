@@ -59,8 +59,10 @@ json_schema**，模型会漂字段名、套 think、首轮跑偏。``schema_pars
     TRAJECTORY_LLM_BASE_URL      必填，缺失即报错不猜
     TRAJECTORY_LLM_MODEL         必填，同上
     TRAJECTORY_LLM_API_KEY       可选，本机 vLLM 不校验时留空
-    TRAJECTORY_LLM_TIMEOUT_S     可选，默认 600（30s 对判断点 ① 不够；200k 输入 + 128k 输出后 90s 更不够，见 ``client.DEFAULT_TIMEOUT_S``）
+    TRAJECTORY_LLM_TIMEOUT_S     可选，默认 600（**总墙钟**；非流式下是「整份响应算完」的等待上限。30s 对判断点 ① 不够；200k 输入 + 128k 输出后 90s 更不够，见 ``client.DEFAULT_TIMEOUT_S``）
     TRAJECTORY_LLM_MAX_TOKENS    可选，默认 131072（= 128k，**后端单请求输出上限**；⚠️ **不是 200000** —— 那是输入窗口，写上去会 400 → 连续 3 次 → 熔断整批，见 ``client.DEFAULT_MAX_TOKENS``）
+    TRAJECTORY_LLM_STREAM        可选，off（默认）/ auto / on。auto = 一次极小请求探测后端是否支持 SSE（**按进程缓存，同一 base_url+model 只探一次；探测失败不计熔断**）；长期稳态是**跑批环境 export TRAJECTORY_LLM_STREAM=auto**（开关是进程级的 ⇒ 在 refine 那个进程里 export 就只作用在精炼这条路上）。代码缺省保持 off 的三条理由见 ``client.DEFAULT_STREAM``（其中一条：传输方式会改后端采样路径，全局翻会让评估链路的判定跨批次不可比）
+    TRAJECTORY_LLM_IDLE_TIMEOUT_S 可选，默认 min(300, TIMEOUT_S)（**流式的段间空闲预算**：这么久没有新字节就断 ⇒ 真卡死最多等 300s；⚠️ 必须 ≥ 健康调用的首字时间——实测 2026-12-03 单次调用 p50 71.5s / p90 147.7s，取 120 会把 12% 的慢调用误判成卡死；显式值必须 ≤ ``TRAJECTORY_LLM_TIMEOUT_S``）
 
 端点与模型名可用 :func:`~trajectory_pipeline.llm.client.probe` 一次性探测——
 **模型名写错时的症状是每道题都返回 None**，看起来像「LLM 判不了」，
