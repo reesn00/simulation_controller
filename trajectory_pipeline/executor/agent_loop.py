@@ -93,6 +93,14 @@ from typing import (
 )
 
 from trajectory_pipeline.common.elements import ELEMENT_VOCAB_HTML_TAG
+from trajectory_pipeline.common.field_limits import (
+    AGENT_BODY_WINDOW,
+    AGENT_ELEMENT_WINDOW,
+    AGENT_LINK_WINDOW,
+    AGENT_READ_BODY_CHARS,
+    AGENT_READ_ELEMENT_LIMIT,
+    AGENT_READ_LINK_LIMIT,
+)
 from trajectory_pipeline.executor import actions
 from trajectory_pipeline.executor.actions import StepLog
 from trajectory_pipeline.executor.branches import (
@@ -255,24 +263,30 @@ _SELECTED_RULE: Final = (
 #: :data:`~trajectory_pipeline.executor.orchestrator.PERCEPTION_LINK_WINDOW`
 #: 的口径——**agent 与十一道判断题看到的候选窗口一样大**，观察口径不分叉，
 #: 否则「判断题判不出的页面」与「agent 走不通的页面」就变成两种东西。
-_LINK_WINDOW: Final = 20
+#:
+#: ⚠️ **数字不在这里定**（2026-12-04）：这六个窗口的真源在
+#: :mod:`trajectory_pipeline.common.field_limits`——训练态渲染
+#: （``observation_view`` 的 ``window`` 档）按**同一组数**投影，
+#: 「模型当时看到什么，训练就喂什么」靠两边取同一个数成立。这里只做转发
+#: （历史 import 路径与测试里的私有名不变）。
+_LINK_WINDOW: Final = AGENT_LINK_WINDOW
 
 #: 送进对话的可交互元素条数（= 驱动层 ``interactive`` 的默认上限）。
-_INTERACTIVE_WINDOW: Final = 50
+_INTERACTIVE_WINDOW: Final = AGENT_ELEMENT_WINDOW
 
 #: 送进对话的正文字符上限。**只裁对话，不裁存档**：P1 落盘的是
 #: :class:`~trajectory_pipeline.perception.base.Observation` 原值，这里
 #: 裁的只是喂模型的那一份投影。
-_BODY_WINDOW: Final = 4000
+_BODY_WINDOW: Final = AGENT_BODY_WINDOW
 
 #: **读原语的窗口**（R4-1）：越过普通回执，但仍以 P1 能存下的量为上限。
 #: 读是模型主动要的，所以要给得比推送多；但训练/取证都不能出现
 #: 「模型看过、存档没存」的引用，因此三条窗口与
 #: :data:`~trajectory_pipeline.executor.orchestrator.OBS_READ_*` 逐字对齐
 #: （由 ``tests/unit/test_agent_loop.py`` 的常量同步测试盯住）。
-_READ_BODY_CHARS: Final = 6000
-_READ_ELEMENT_LIMIT: Final = 200
-_READ_LINK_LIMIT: Final = 200
+_READ_BODY_CHARS: Final = AGENT_READ_BODY_CHARS
+_READ_ELEMENT_LIMIT: Final = AGENT_READ_ELEMENT_LIMIT
+_READ_LINK_LIMIT: Final = AGENT_READ_LINK_LIMIT
 
 
 def _visible_interactive(obs: Observation) -> tuple[Any, ...]:

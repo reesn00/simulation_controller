@@ -28,20 +28,32 @@ def _elems(n):
     return [{"role": "link", "name": f"入口{i}"} for i in range(n)]
 
 
+def _render(obs, **kw):
+    """本文件盯的是 ``full`` 档的全文保真，所以**显式**传 ``full``。
+
+    ⚠️ 默认档 2026-12-04 起是 ``window``（按 agent 运行时回执的窗口投影），
+    不显式传的话本文件的每一条都会变成在测窗口档。默认档的契约在
+    ``test_window_view.py``。
+    """
+    return observation_view.render(
+        obs, mode=observation_view.VIEW_MODE_FULL, **kw,
+    )
+
+
 class Test正文全文保真:
     def test_导航噪声与任务无关内容都保留(self):
         body = "\n".join([
             "首页", "登录", "京ICP备12345号", "Copyright © 2024",
             "《让子弹飞》高清在线观看", "主演：姜文", "1 某条热搜新闻",
         ])
-        out = observation_view.render(_obs(body_text=body), focus=("让子弹飞",))
+        out = _render(_obs(body_text=body), focus=("让子弹飞",))
         assert out["body_text"] == body
         assert out["view_mode"] == observation_view.VIEW_MODE_FULL
         assert out["limits"]["body_lines_dropped"] is None
 
     def test_超长正文不截断(self):
         body = "\n".join(f"推荐内容第{i}条" for i in range(200)) + "\n《让子弹飞》正片在线观看"
-        out = observation_view.render(_obs(body_text=body))
+        out = _render(_obs(body_text=body))
         assert out["body_text"] == body
         assert out["body_chars"] == len(body)
         assert out["limits"]["body_chars"] is None
@@ -49,7 +61,7 @@ class Test正文全文保真:
         assert out["truncated"] == {"source": False, "view": False}
 
     def test_空正文不编内容(self):
-        out = observation_view.render(_obs(body_text=""))
+        out = _render(_obs(body_text=""))
         assert out["body_text"] == ""
         assert out["body_source"] == "missing"
 
@@ -67,7 +79,7 @@ class Test元素链接全文保真:
             {"text": "播放", "href": "https://x.test/play"},
             {"text": "播放", "href": "https://x.test/play"},
         ]
-        out = observation_view.render(_obs(interactive_elements=elems, links=links))
+        out = _render(_obs(interactive_elements=elems, links=links))
         assert out["interactive_elements"] == elems
         assert out["links"] == links
         assert out["limits"]["elements_dropped"] is None
@@ -76,7 +88,7 @@ class Test元素链接全文保真:
     def test_超量元素链接不截断(self):
         elems = _elems(100)
         links = _links(100)
-        out = observation_view.render(_obs(interactive_elements=elems, links=links))
+        out = _render(_obs(interactive_elements=elems, links=links))
         assert out["interactive_elements"] == elems
         assert out["links"] == links
         assert out["limits"]["cropped"] is False
@@ -84,7 +96,7 @@ class Test元素链接全文保真:
     def test_动作目标不改变全文顺序(self):
         elems = _elems(30) + [{"role": "button", "name": "播放正片"}]
         links = _links(30) + [{"text": "正片", "href": "https://x.test/play"}]
-        out = observation_view.render(
+        out = _render(
             _obs(interactive_elements=elems, links=links),
             keep=("播放正片", "https://x.test/play"),
         )
@@ -94,7 +106,7 @@ class Test元素链接全文保真:
 
 class Test动作无效标记:
     def test_与采集降级分列(self):
-        out = observation_view.render(
+        out = _render(
             _obs(degraded=["links_empty"]), action_error="click 失败: 元素不在页面上",
         )
         assert out["degraded"] == ["links_empty"]
@@ -110,7 +122,7 @@ class Test动作无效标记:
         assert "[本步动作无效: press 失败" in text
 
     def test_空观察也带标记(self):
-        out = observation_view.render(None, action_error="goto 失败: 导航超时")
+        out = _render(None, action_error="goto 失败: 导航超时")
         assert out["action_error"] == "goto 失败: 导航超时"
         assert "observation_missing" in out["degraded"]
 
@@ -118,14 +130,14 @@ class Test动作无效标记:
 class Test读步:
     def test_snapshot保留完整正文(self):
         body = "字" * 5000
-        out = observation_view.render(_obs(read="snapshot", body_text=body))
+        out = _render(_obs(read="snapshot", body_text=body))
         assert out["read"] == "snapshot"
         assert out["body_text"] == body
         assert out["limits"]["cropped"] is False
 
     def test_links读只留完整链接块(self):
         links = _links(100)
-        out = observation_view.render(
+        out = _render(
             _obs(read="links", body_text="不渲染", interactive_elements=_elems(3), links=links),
         )
         assert out["read"] == "links"
@@ -135,7 +147,7 @@ class Test读步:
 
     def test_interactive读只留完整元素块(self):
         elems = _elems(100)
-        out = observation_view.render(
+        out = _render(
             _obs(read="interactive", body_text="不渲染", interactive_elements=elems, links=_links(3)),
         )
         assert out["read"] == "interactive"

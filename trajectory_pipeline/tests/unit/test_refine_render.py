@@ -51,9 +51,10 @@ def _semantic(obs, kept, **kw):
 
 
 class Test精炼重建:
-    def test_默认全文不消费legacy正文哈希旁挂(self):
+    def test_full档不消费legacy正文哈希旁挂(self):
         out = observation_view.render(
             _obs(body_text=_BODY), refined={refine_sidecar.body_key(_BODY): ["主演：姜文 周润发"]},
+            mode=observation_view.VIEW_MODE_FULL,
         )
         assert out["body_text"] == _BODY
         assert out["view_mode"] == observation_view.VIEW_MODE_FULL
@@ -79,7 +80,9 @@ class Test精炼重建:
         assert out["truncated"]["view"] is False
 
     def test_没有精炼时逐字保留(self):
-        out = observation_view.render(_obs(body_text=_BODY))
+        out = observation_view.render(
+            _obs(body_text=_BODY), mode=observation_view.VIEW_MODE_FULL,
+        )
         assert out["body_text"] == _BODY
         assert out["body_refined"] is False
         assert out["body_refined_lines"] == 0
@@ -126,6 +129,8 @@ class Test两段投影同款:
         assert "[内容已精简: 保留 1 行]" in views.render_observation(obs)
 
     def test_没精炼时不带标记也不带裁剪标记(self):
-        obs = observation_view.render(_obs(body_text=_BODY))
+        obs = observation_view.render(
+            _obs(body_text=_BODY), mode=observation_view.VIEW_MODE_FULL,
+        )
         assert "内容已精简" not in views.render_observation(obs)
         assert "内容不完整" not in views.render_observation(obs)

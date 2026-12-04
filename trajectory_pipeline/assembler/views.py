@@ -102,6 +102,15 @@
    （不含被剔的步）逐条记进 ``repeat_actions``；重复不总是死循环
    （滚动加载、换词重搜都可能合法），所以只标不剔。规则与实现见
    :mod:`trajectory_pipeline.assembler.screen`。
+
+10. **首轮 user 附上「任务提供的候选网址」**（2026-12-04）。
+    每个访问点的首步 ``goto`` 的网址是**任务给的**——运行时 agent 从任务
+    视图（``agent_loop._task_view`` 的 ``candidate_url``）拿到它，不是从
+    观察里看到的。P3 的首轮 user 原本只有用户原话，于是窗口档
+    （``observation_view`` 的 ``window``）下这个动作在上下文里找不到出处。
+    现在首轮 user = 用户原话 + 候选网址块（模板在
+    :mod:`assembler.task_context`，与 T 共用一份）。**空 ``user_prompt``
+    仍不发消息**（第 4 条判断不变），没有候选网址时首轮 user 逐字不变。
 """
 
 from __future__ import annotations
@@ -118,6 +127,7 @@ from trajectory_pipeline.assembler import (
     pool,
     schema,
     screen,
+    task_context,
 )
 from trajectory_pipeline.common.rationale_text import strip_empty_history_lead_in
 from trajectory_pipeline.storage import (
@@ -382,6 +392,20 @@ def _missing_infra(
 
 # ── messages 视图（通用形态）──────────────────────────────────────
 
+
+def _candidate_rows(sample: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """任务提供的候选网址 ``[(网址, 标题), …]``——取自 ``site_outcomes``。
+
+    ``site_outcomes[].url`` 就是每个访问点的候选链接（已剔掉被排除平台的
+    unit），``site_title`` 是它在搜索结果里的标题。模板与去重口径在
+    :mod:`assembler.task_context`——P3 与 T 共用一份，两段投影不互相 import。
+    """
+    return [
+        (str(s.get("url") or ""), str(s.get("site_title") or ""))
+        for s in (sample.get("site_outcomes") or ())
+        if isinstance(s, Mapping)
+    ]
+
 def _visible_steps(
     six: Mapping[str, Any],
 ) -> tuple[list[tuple[int, Mapping[str, Any], Any, Any]], list[Any]]:
@@ -487,7 +511,10 @@ def to_messages(sample: Mapping[str, Any]) -> list[dict[str, Any]]:
 
     user = str(six.get("user_prompt") or "")
     if user:
-        msgs.append({"role": "user", "content": user})
+        msgs.append({
+            "role": "user",
+            "content": task_context.first_user_content(user, _candidate_rows(sample)),
+        })
     # 空 user_prompt **不发**空消息——见模块 docstring 第 4 条。
 
     steps, _screening, extra = _screened_steps(sample)
@@ -650,7 +677,10 @@ def to_openai_messages(sample: Mapping[str, Any]) -> list[dict[str, Any]]:
         msgs.append({"role": "system", "content": system})
     user = str(six.get("user_prompt") or "")
     if user:
-        msgs.append({"role": "user", "content": user})
+        msgs.append({
+            "role": "user",
+            "content": task_context.first_user_content(user, _candidate_rows(sample)),
+        })
 
     steps, _screening, extra = _screened_steps(sample)
 

@@ -13,8 +13,9 @@
    ``tests/contract/test_p2_contract.py::TestNoExecutorImport`` 用 AST 强制。
 3. **训练态观察走 :mod:`~trajectory_pipeline.assembler.observation_view`，
    不重新发明裁剪。** P1 是**取证态**（正文预算 200000 字符、200 元素、
-   200 链接——H-41 阶段 1 抬上来的数），P2 是**训练态**（默认 ``full``
-   完整保留 P1；``semantic`` 模式由模型删除噪声、重复和冗余）。两边各取
+   200 链接——H-41 阶段 1 抬上来的数），P2 是**训练态**（默认 ``window``
+   按 agent 运行时回执的窗口投影；``full`` 完整保留 P1；``semantic`` 模式
+   由模型删除噪声、重复和冗余）。两边各取
    所需，但裁剪规则只在 observation_view 一处。builder 调 ``render()``，
    不调 ``view.limits``。
    ⚠️ **观察是「渲染完再交给 ``to_json``」的**（方案 26 §6.3 #10）：
@@ -138,12 +139,18 @@ class RenderCounts:
 
     - ``total``：渲染出来的观察条数；
     - ``semantic``：**真走了语义渲染**的条数（模型选的内容进了语料）；
-    - ``fallback``：**请求了语义模式但完整保留原文**的条数。
+    - ``fallback``：**请求了语义模式但完整保留原文**的条数；
+    - ``window``：**走了窗口投影**（默认档）的条数；
+    - ``window_cut``：其中**真的被窗口切掉过东西**的条数（``truncated.view``
+      为真 ⇒ 训练文本带 ``[内容不完整: 本次裁剪]``）。单列一笔：默认档下
+      「没切」与「切了」在产物上只差一个标记，报表上不印就看不见。
     """
 
     total: int = 0
     semantic: int = 0
     fallback: int = 0
+    window: int = 0
+    window_cut: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +199,11 @@ class ArchiveBuildResult:
     #: 「跑过了」与「压根没跑通」。
     semantic_observations: int = 0
     semantic_fallbacks: int = 0
+    #: **窗口投影**（默认档）的观察条数，与其中**真的被窗口切过**的条数。
+    #: 单列：默认档下「没切」与「切了」在产物上只差一个 ``truncated.view``，
+    #: 报表上不印就看不见「这批训练观察有多少不是整页」。
+    window_observations: int = 0
+    window_cut: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -227,6 +239,9 @@ class BuildReport:
     #: 完整保留原文**的条数。⚠️ 独立一行——回退的产物与 full 模式 逐字一致，
     #: 混进别的计数里就分不出「跑过了」与「压根没跑通」。
     total_semantic_fallbacks: int = 0
+    #: **窗口投影**（默认档）的观察总条数，与其中**被窗口切过**的总条数。
+    total_window_observations: int = 0
+    total_window_cut: int = 0
     #: **因「不在本轮名单」被移进隔离区**的样本 id（H-33）。
     #: ⚠️ **这是报表上的独立一行**：交付目录里躺着多少「本轮没产出」的旧产物，
     #: **在 build 的输出里必须看得见**——否则读的人只能靠数目录才发现，
@@ -296,12 +311,13 @@ def _sample_to_json(
     sample: Sample,
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_FULL,
+    mode: str = observation_view.VIEW_MODE_WINDOW,
 ) -> dict[str, Any]:
     """把 :class:`Sample` 序列化成可落盘 dict。
 
-    训练态观察是 :func:`observation_view.render` 的产物——默认完整保留
-    P1 正文、元素和链接，语义模式只按模型选择逐字删除。**不**直接
+    训练态观察是 :func:`observation_view.render` 的产物——默认按运行时
+    回执的窗口投影（``window``），``full`` 完整保留 P1 正文、元素和链接，
+    语义模式只按模型选择逐字删除。**不**直接
     ``sample.to_json()`` 的 ``observations`` 字段，因为那条会保留 P1 全文——而 P2 是给模型看的，
     不是给门禁看的。
 
@@ -322,8 +338,9 @@ def _sample_to_json(
     回退完整原文。见
     :func:`trajectory_pipeline.assembler.observation_view.render`。
 
-    ``mode`` 是**渲染模式**：``full``（默认，完整保留原文）或
-    ``semantic``（模型只做删除，失败回退原文）。
+    ``mode`` 是**渲染模式**：``window``（默认，按 agent 运行时回执的窗口
+    投影）、``full``（完整保留原文）或 ``semantic``（模型只做删除，失败
+    回退原文）。
     """
     raw_observations = list(sample.observations)
     focus = (sample.title,) if sample.title else ()
@@ -347,8 +364,8 @@ def _sample_to_json(
 
 
 def _count_render_modes(observations: Any) -> RenderCounts:
-    """数语义优化成功与回退完整原文的观察条数。"""
-    total = semantic = fallback = 0
+    """数各渲染档的观察条数（语义成功 / 语义回退 / 窗口投影 / 窗口切过）。"""
+    total = semantic = fallback = window = window_cut = 0
     for obs in observations or ():
         if not isinstance(obs, Mapping):
             continue
@@ -357,7 +374,14 @@ def _count_render_modes(observations: Any) -> RenderCounts:
             fallback += 1
         elif obs.get("view_mode") == observation_view.VIEW_MODE_SEMANTIC:
             semantic += 1
-    return RenderCounts(total=total, semantic=semantic, fallback=fallback)
+        elif obs.get("view_mode") == observation_view.VIEW_MODE_WINDOW:
+            window += 1
+            if (obs.get("truncated") or {}).get("view"):
+                window_cut += 1
+    return RenderCounts(
+        total=total, semantic=semantic, fallback=fallback,
+        window=window, window_cut=window_cut,
+    )
 
 
 def _write_one(
@@ -365,7 +389,7 @@ def _write_one(
     target_dir: Path,
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_FULL,
+    mode: str = observation_view.VIEW_MODE_WINDOW,
 ) -> tuple[bool, str | None, RenderCounts]:
     """写一条样本到 ``target_dir / <sample_id>.json``。
 
@@ -496,7 +520,7 @@ def build_from_archive(
     era_filter: str = ERA_ALL,
     include_legacy: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_FULL,
+    mode: str = observation_view.VIEW_MODE_WINDOW,
 ) -> ArchiveBuildResult:
     """把一份 P1 存档切成 N 条样本并落盘。
 
@@ -519,8 +543,9 @@ def build_from_archive(
             （默认，行为与今天逐字一致）；给了就按**存档名**读旁挂
             （``<refined_dir>/<archive>.json``），读不到 = 这份没精炼过
             ⇒ 这份保留完整原文。
-        mode: **渲染模式**：``full``（默认，完整保留原文）或
-            ``semantic``（模型只做删除，失败回退原文）。
+        mode: **渲染模式**：``window``（默认，按 agent 运行时回执的窗口
+            投影）、``full``（完整保留原文）或 ``semantic``（模型只做删除，
+            失败回退原文）。
 
     Returns:
         单份存档的落盘结果。**异常只发生在档本身坏到切不出**（已
@@ -554,6 +579,9 @@ def build_from_archive(
     #: 逐字一致，混在一起就看不出「语义渲染到底跑没跑通」。
     semantic_observations = 0
     semantic_fallbacks = 0
+    #: **窗口投影**（默认档）的两笔账：走了窗口的条数 / 其中被切过的条数。
+    window_observations = 0
+    window_cut = 0
     # 分代账按**切出来的样本**记，不受过滤与 overwrite 影响：
     # 它描述的是「这份存档里有什么」。
     pre_action = sum(1 for s in samples
@@ -606,6 +634,8 @@ def build_from_archive(
         written += 1
         semantic_observations += counts.semantic
         semantic_fallbacks += counts.fallback
+        window_observations += counts.window
+        window_cut += counts.window_cut
         if s.degraded_from:
             degraded += 1
         if s.outcome is not None and _is_negative(s.outcome.branch):
@@ -628,6 +658,8 @@ def build_from_archive(
         produced_ids=tuple(produced),
         semantic_observations=semantic_observations,
         semantic_fallbacks=semantic_fallbacks,
+        window_observations=window_observations,
+        window_cut=window_cut,
     )
 
 
@@ -662,7 +694,7 @@ def build_all(
     include_legacy: bool = False,
     prune_stale: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_FULL,
+    mode: str = observation_view.VIEW_MODE_WINDOW,
 ) -> BuildReport:
     """把一批 P1 存档全切全落。
 
@@ -736,6 +768,8 @@ def build_all(
     #: 逐字一致，混在一起就看不出「语义渲染到底跑没跑通」。
     total_semantic_observations = 0
     total_semantic_fallbacks = 0
+    total_window_observations = 0
+    total_window_cut = 0
 
     for path in sorted(src.glob("*.json")):
         if "__" not in path.stem:
@@ -784,6 +818,8 @@ def build_all(
         total_user_prompt_missing += res.user_prompt_missing
         total_semantic_observations += res.semantic_observations
         total_semantic_fallbacks += res.semantic_fallbacks
+        total_window_observations += res.window_observations
+        total_window_cut += res.window_cut
 
     # ── 按本轮名单清点交付目录（H-33）────────────────────────────────
     # ⚠️ **默认不开**（``prune_stale``）：只有**整批重建**（``--overwrite``
@@ -848,6 +884,8 @@ def build_all(
         total_user_prompt_missing=total_user_prompt_missing,
         total_semantic_observations=total_semantic_observations,
         total_semantic_fallbacks=total_semantic_fallbacks,
+        total_window_observations=total_window_observations,
+        total_window_cut=total_window_cut,
         sweep=sweep,
     )
 
@@ -878,7 +916,7 @@ def build_failclosed_from_archive(
     root: str | Path | None = None,
     overwrite: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_FULL,
+    mode: str = observation_view.VIEW_MODE_WINDOW,
     cut_modes: Sequence[str] = failclosed.CUT_MODES,
 ) -> FailClosedBuildResult:
     """把一份 P1 存档切成**缺件负样本**并落盘。
@@ -893,7 +931,7 @@ def build_failclosed_from_archive(
         refined_dir: **精炼旁挂目录**（方案 25 / H-41 阶段 2）。给了就按
             存档名读旁挂 ⇒ 缺件样本的观察与主池**同一套渲染口径**
             （否则两批语料不可比）。
-        mode: **渲染模式**：``full`` / ``semantic``。
+        mode: **渲染模式**：``window``（默认）/ ``full`` / ``semantic``。
         cut_modes: 造哪几种缺件（默认三种全造）。
 
     Returns:
@@ -961,7 +999,7 @@ def build_failclosed_all(
     overwrite: bool = False,
     archive_filter: Sequence[str] | None = None,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_FULL,
+    mode: str = observation_view.VIEW_MODE_WINDOW,
     cut_modes: Sequence[str] = failclosed.CUT_MODES,
 ) -> tuple[FailClosedBuildResult, ...]:
     """整批造**缺件负样本**。

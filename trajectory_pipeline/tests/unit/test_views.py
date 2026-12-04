@@ -391,8 +391,15 @@ class Test点击目标:
 
 class Test用户轮次:
     def test_有user_prompt才发user消息(self):
+        """首轮 user = 用户原话 + 「任务提供的候选网址」块（判断 10）。
+
+        夹具自带一条 ``site_outcomes``，所以这里断言的是**前缀**；块本身的
+        口径在 ``test_task_context.py``，没有候选网址时首轮 user 就是原话。
+        """
         msgs = views.to_openai_messages(_sample())
-        assert msgs[1] == {"role": "user", "content": "有没有能看正片的"}
+        assert msgs[1]["role"] == "user"
+        assert msgs[1]["content"].startswith("有没有能看正片的")
+        assert "任务提供的候选网址：" in msgs[1]["content"]
 
     def test_空user_prompt不发空消息(self):
         """发一条 ``content: ""`` 的 user 消息会教模型

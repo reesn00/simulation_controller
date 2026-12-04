@@ -1,12 +1,23 @@
-"""训练态观察渲染：完整原文或 LLM 去噪结果。
+"""训练态观察渲染：运行时窗口投影、完整原文或 LLM 去噪结果。
 
-P1 是取证态原文。训练视图只有两种合法形态：
+P1 是取证态原文。训练视图有三种合法形态：
 
-- ``full``（默认）：原样保留 P1 正文、元素和链接，不做规则裁剪；
+- ``window``（**默认**）：按 **agent 运行时回执的窗口**投影——模型当时
+  看到什么，训练就喂什么（正文前 4000 字、元素前 50 条、链接前 20 条；
+  读原语各按自己的窗口）。窗口数字的真源在
+  :mod:`trajectory_pipeline.common.field_limits`，与
+  ``agent_loop._render_observation`` 取的是同一组数；
+- ``full``：原样保留 P1 正文、元素和链接，不做规则裁剪；
 - ``semantic``：按精炼旁挂中 LLM 的选择逐字重建，只允许删除噪声、重复和冗余。
 
-语义优化不可用时整条回退 ``full``，不得回退规则裁剪。本层永远不产生
-``truncated.view=True``；``truncated.source`` 只透传上游采集是否截断。
+语义优化不可用时整条回退 ``full``，不得回退规则裁剪。``full`` 与
+``semantic`` 永不产生 ``truncated.view=True``；``window`` 档**裁了就是裁了**
+——窗口切掉任何一块都置真（下游闸门与 D-3 / D-9 / D-10 靠它判「实体可能
+落在被裁的那一段」）。``truncated.source`` 只透传上游采集是否截断。
+
+⚠️ **``window`` 档不用 ``keep``**：它不挑内容，只按窗口切——「下一步动作的
+目标」在不在窗口里是**运行时事实**，训练侧不替模型预筛（``semantic`` 档
+用 ``keep`` 把目标无条件补回，那是它的口径，不是本档的）。
 """
 
 from __future__ import annotations
@@ -15,7 +26,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from trajectory_pipeline.assembler.schema import BODY_KEY, LEGACY_BODY_KEY
-from trajectory_pipeline.common import body_lines, refine_sidecar, view_candidates
+from trajectory_pipeline.common import body_lines, field_limits, refine_sidecar, view_candidates
 from trajectory_pipeline.common.body_lines import (
     NAV_LINE_WORDS,
     NOISE_LINE_RE,
@@ -31,6 +42,30 @@ from trajectory_pipeline.common.elements import (
 
 VIEW_MODE_FULL = "full"
 VIEW_MODE_SEMANTIC = "semantic"
+VIEW_MODE_WINDOW = "window"
+
+
+def window_caps(read: str) -> tuple[int, int, int]:
+    """读标记 → ``(正文, 元素, 链接)`` 三个窗口宽度。
+
+    与 ``agent_loop._render_observation`` **逐字同款**：普通回执是
+    4000 / 50 / 20，读原语各按自己的窗口（``snapshot`` 6000 字、
+    ``interactive`` 200 条、``links`` 200 条）。读步只渲染被读的那一块
+    （:func:`view_candidates.read_blocks`），所以另外两个数取哪个都不影响
+    产物——这里仍按读标记逐块给，免得读的人去猜。
+
+    数字的真源在 :mod:`trajectory_pipeline.common.field_limits`：本模块
+    **不 import executor**（契约），两边取同一组数是「训推一致」的唯一保证。
+    """
+    r = str(read or "")
+    return (
+        field_limits.AGENT_READ_BODY_CHARS if r == "snapshot"
+        else field_limits.AGENT_BODY_WINDOW,
+        field_limits.AGENT_READ_ELEMENT_LIMIT if r == "interactive"
+        else field_limits.AGENT_ELEMENT_WINDOW,
+        field_limits.AGENT_READ_LINK_LIMIT if r == "links"
+        else field_limits.AGENT_LINK_WINDOW,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,10 +330,14 @@ def render(
     keep: Sequence[str] = (),
     action_error: str = "",
     refined: Mapping[str, Any] | None = None,
-    mode: str = VIEW_MODE_FULL,
+    mode: str = VIEW_MODE_WINDOW,
 ) -> dict[str, Any]:
-    """渲染一条训练态观察；语义失败回退完整原文。"""
-    if mode not in (VIEW_MODE_FULL, VIEW_MODE_SEMANTIC):
+    """渲染一条训练态观察；默认 ``window``，语义失败回退完整原文。
+
+    ``window`` 档按运行时回执的窗口切（:func:`window_caps`），不挑内容、
+    不用 ``keep`` / ``refined``；切掉任何一块都置 ``truncated.view``。
+    """
+    if mode not in (VIEW_MODE_FULL, VIEW_MODE_SEMANTIC, VIEW_MODE_WINDOW):
         raise ValueError(f"认不出的渲染模式 {mode!r}")
     if not obs:
         out = _empty_view(mode)
@@ -358,7 +397,28 @@ def render(
         )
         semantic_fallback = semantic is None
 
-    if semantic is not None:
+    #: ``window`` 档**真的切掉了东西**吗（正文 / 元素 / 链接任一块）。
+    #: 置真时 ``truncated.view`` 如实报账——下游靠它判「实体可能落在被裁的
+    #: 那一段」，不置真就是把窗口当成整页。
+    window_cut = False
+    if mode == VIEW_MODE_WINDOW:
+        body_cap, elem_cap, link_cap = window_caps(read)
+        body = raw_body[:body_cap] if has_body else ""
+        selected_elements = elements[:elem_cap]
+        selected_links = links[:link_cap]
+        cut_body = has_body and len(raw_body) > body_cap
+        cut_elements = has_elements and len(elements) > elem_cap
+        cut_links = has_links and len(links) > link_cap
+        window_cut = cut_body or cut_elements or cut_links
+        limits = ViewLimits(
+            body_chars=body_cap if cut_body else None,
+            elements=elem_cap if cut_elements else None,
+            links=link_cap if cut_links else None,
+            elements_dropped=(len(elements) - len(selected_elements)) or None,
+            links_dropped=(len(links) - len(selected_links)) or None,
+        )
+        view_mode = VIEW_MODE_WINDOW
+    elif semantic is not None:
         body = semantic.body
         body_refined = semantic.body_refined
         body_refined_lines = semantic.body_lines
@@ -398,7 +458,7 @@ def render(
         "semantic_fallback": semantic_fallback,
         "truncated": {
             "source": bool(obs.get("truncated")),
-            "view": False,
+            "view": window_cut,
         },
         "degraded": list(obs.get("degraded") or ()),
         "interactive_elements": [
@@ -435,7 +495,7 @@ def render_all(
     keeps: Sequence[Sequence[str]] | None = None,
     action_errors: Sequence[str] | None = None,
     refined: Mapping[str, Any] | None = None,
-    mode: str = VIEW_MODE_FULL,
+    mode: str = VIEW_MODE_WINDOW,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for i, obs in enumerate(observations):
@@ -457,8 +517,10 @@ __all__ = [
     "TASK_KEYWORD_RE",
     "VIEW_MODE_FULL",
     "VIEW_MODE_SEMANTIC",
+    "VIEW_MODE_WINDOW",
     "ViewLimits",
     "element_line",
     "render",
     "render_all",
+    "window_caps",
 ]

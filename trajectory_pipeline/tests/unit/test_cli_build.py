@@ -117,19 +117,59 @@ class Test默认不覆盖:
 
 
 class Test渲染模式:
-    @pytest.mark.parametrize("semantic", [False, True])
-    def test_build模式传到P2和P3(self, tmp_path, semantic):
+    @pytest.mark.parametrize("mode", ["window", "semantic", "full"])
+    def test_build模式传到P2和P3(self, tmp_path, mode):
         body = "甲" * 1000
         _write_batch(tmp_path, _archive(search_observation=_obs(
             "https://s.test", body_text=body,
         )))
-        assert cli.cmd_build(_ns(out=str(tmp_path), mode="semantic" if semantic else "full")) == 0
+        assert cli.cmd_build(_ns(out=str(tmp_path), mode=mode)) == 0
         sample = json.loads((tmp_path / "samples" / "T001__a1.json")
                             .read_text(encoding="utf-8"))
         assert body in json.dumps(sample, ensure_ascii=False)
         for path in (tmp_path / "views").glob("*.json"):
             assert json.dumps(json.loads(path.read_text(encoding="utf-8")),
                               ensure_ascii=False).find("本次裁剪") == -1
+
+    def test_默认是window且切过的观察如实报账(self, tmp_path, capsys):
+        """不给任何模式开关 ⇒ ``window``；超出窗口的元素 / 链接被切掉，
+        ``truncated.view`` 置真，报表上印出「被窗口切过」的条数。"""
+        _write_batch(tmp_path, _archive(search_observation=_obs(
+            "https://s.test", body_text="短",
+            interactive_elements=[
+                {"ref": f"e{i + 1}", "role": "link", "name": f"入口{i}"}
+                for i in range(60)
+            ],
+            links=[
+                {"text": f"条目{i}", "href": f"https://s.test/p{i}"}
+                for i in range(30)
+            ],
+        )))
+        assert cli.cmd_build(_ns(out=str(tmp_path))) == 0
+        sample = json.loads((tmp_path / "samples" / "T001__a1.json")
+                            .read_text(encoding="utf-8"))
+        obs = sample["six"]["observations"][0]
+        assert obs["view_mode"] == "window"
+        assert len(obs["interactive_elements"]) == 50
+        assert len(obs["links"]) == 20
+        assert obs["truncated"] == {"source": False, "view": True}
+        out = capsys.readouterr().out
+        assert "窗口投影" in out
+        assert "1 条被窗口切过" in out
+
+    @pytest.mark.parametrize("flag", [True, False])
+    def test_旧开关仍认(self, tmp_path, flag):
+        """``--semantic`` / ``--no-semantic`` 是旧开关：前者落 ``semantic``
+        （无旁挂 ⇒ 整条回退 ``full``），后者落 ``full``。"""
+        _write_batch(tmp_path, _archive(search_observation=_obs(
+            "https://s.test", body_text="短",
+        )))
+        assert cli.cmd_build(_ns(out=str(tmp_path), semantic=flag)) == 0
+        sample = json.loads((tmp_path / "samples" / "T001__a1.json")
+                            .read_text(encoding="utf-8"))
+        obs = sample["six"]["observations"][0]
+        assert obs["view_mode"] == "full"
+        assert obs["semantic_fallback"] is flag
 
 
 class Test坏档可见:

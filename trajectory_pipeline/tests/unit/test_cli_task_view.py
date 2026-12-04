@@ -191,9 +191,9 @@ class TestP1指定:
 
 
 class Test渲染模式:
-    @pytest.mark.parametrize("semantic", [False, True])
+    @pytest.mark.parametrize("mode", ["window", "semantic", "full"])
     @pytest.mark.parametrize("single_file", [False, True])
-    def test_task_view模式传到单步观察(self, tmp_path, semantic, single_file):
+    def test_task_view模式传到单步观察(self, tmp_path, mode, single_file):
         body = "甲" * 1000
         arc = _archive(steps=[{
             "action": {"tool": "goto", "params": {"url": "https://s.test"},
@@ -204,13 +204,32 @@ class Test渲染模式:
         p = _write_batch(tmp_path, arc) / "T001__a1.json"
         kwargs = {"p1": [str(p)]} if single_file else {"all": True}
         assert cli.cmd_task_view(_ns(
-            out=str(tmp_path), mode="semantic" if semantic else "full", **kwargs,
+            out=str(tmp_path), mode=mode, **kwargs,
         )) == 0
         payload = json.loads((tmp_path / "task_views" / "T001__a1.json")
                              .read_text(encoding="utf-8"))
         rendered = json.dumps(payload, ensure_ascii=False)
         assert body in rendered
         assert "本次裁剪" not in rendered
+
+    def test_默认是window且切过的观察带裁剪标记(self, tmp_path):
+        """T 与 P3 默认档必须一致（两段投影逐字同款）——默认 ``window``，
+        超出窗口的正文被切掉并带 ``[内容不完整: 本次裁剪]``。"""
+        body = "甲" * 4000 + "乙" * 1000
+        arc = _archive(steps=[{
+            "action": {"tool": "goto", "params": {"url": "https://s.test"},
+                       "origin": "model", "target": None},
+            "observation": _obs("https://s.test", body_text=body), "error": "",
+            "rationale": None,
+        }])
+        _write_batch(tmp_path, arc)
+        assert cli.cmd_task_view(_ns(out=str(tmp_path), all=True)) == 0
+        payload = json.loads((tmp_path / "task_views" / "T001__a1.json")
+                             .read_text(encoding="utf-8"))
+        rendered = json.dumps(payload, ensure_ascii=False)
+        assert body[:4000] in rendered
+        assert "乙" not in rendered
+        assert "[内容不完整: 本次裁剪]" in rendered
 
 
 # ── 3. 默认不覆盖 / --overwrite 重建 ──────────────────────────────

@@ -3653,6 +3653,33 @@ def _warn_missing_sidecars(refined_dir: Any, mode: str) -> None:
               f"先跑 `refine --semantic` 产出旁挂")
 
 
+def _resolve_view_mode(args: argparse.Namespace) -> str:
+    """命令行 → **渲染模式**（三档，默认 ``window``）。
+
+    - ``--mode {window,semantic,full}`` 显式给档；
+    - ``--semantic`` / ``--no-semantic`` 是旧开关（分别落 ``semantic`` /
+      ``full``），留着是为了不打断已有脚本；
+    - 都不给 ⇒ **默认 ``window``**（按 agent 运行时回执的窗口投影）。
+
+    ⚠️ **默认档换了**（2026-12-04）：此前默认是 ``semantic``。``semantic``
+    用「下一步动作的目标」预筛观察，训练侧看到的清单比推理时干净；``window``
+    只按窗口切，训推同形。
+    """
+    explicit = getattr(args, "mode", None)
+    if explicit in (
+        observation_view.VIEW_MODE_WINDOW,
+        observation_view.VIEW_MODE_SEMANTIC,
+        observation_view.VIEW_MODE_FULL,
+    ):
+        return str(explicit)
+    flag = getattr(args, "semantic", None)
+    if flag is True:
+        return observation_view.VIEW_MODE_SEMANTIC
+    if flag is False:
+        return observation_view.VIEW_MODE_FULL
+    return observation_view.VIEW_MODE_WINDOW
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     """P1 → P2 → P3 组装。**全离线，不开浏览器。**
 
@@ -3689,13 +3716,10 @@ def cmd_build(args: argparse.Namespace) -> int:
     refined_dir = getattr(args, "refined_dir", None)
     if refined_dir is None:
         refined_dir = storage_refined_dir(root)
-    # 渲染模式：**默认 semantic**（模型选择逐字重建，不硬裁）；
-    # ``--no-semantic`` 显式回退 full（完整保留 P1 原文）。
-    mode = (
-        observation_view.VIEW_MODE_SEMANTIC
-        if getattr(args, "semantic", True)
-        else observation_view.VIEW_MODE_FULL
-    )
+    # 渲染模式：**默认 window**（按 agent 运行时回执的窗口投影）；
+    # ``--mode semantic`` / ``--semantic`` 走模型选择，``--mode full`` /
+    # ``--no-semantic`` 完整保留 P1 原文。
+    mode = _resolve_view_mode(args)
     # 只有重建 P2 时才用到旁挂；``--stage p3`` 不碰 refine，不该误报。
     if stage in ("p2", "all"):
         _warn_missing_sidecars(refined_dir, mode)
@@ -3764,6 +3788,13 @@ def cmd_build(args: argparse.Namespace) -> int:
                   "要么跑 regenerate-rationales 把旧档重生成，"
                   "要么 --rationale-era pre_action 构同口径批次。"
                   "（旧口径样本的闸门记 not_run——跨口径不判）")
+        if rep.total_window_observations:
+            # 默认档的账：**切过**的条数必须印出来——产物上它只多一个
+            # ``[内容不完整: 本次裁剪]`` 标记，报表上不印就看不见
+            # 「这批训练观察有多少不是整页」。
+            print(f"  窗口投影 {rep.total_window_observations} 条观察"
+                  f"（按 agent 运行时回执的窗口；其中 {rep.total_window_cut} 条"
+                  f"被窗口切过，训练文本带 [内容不完整: 本次裁剪]）")
         if rep.total_semantic_observations or rep.total_semantic_fallbacks:
             # 回退后的观察与 full 逐字一致，必须单独计数，避免把
             # 「保留了完整原文」误读成「模型选择成功」。
@@ -3914,12 +3945,8 @@ def cmd_task_view(args: argparse.Namespace) -> int:
     refined_dir = getattr(args, "refined_dir", None)
     if refined_dir is None:
         refined_dir = storage_refined_dir(root)
-    # 渲染模式（H-41 阶段 2）：**默认 semantic**，``--no-semantic`` 回退 full。
-    mode = (
-        observation_view.VIEW_MODE_SEMANTIC
-        if getattr(args, "semantic", True)
-        else observation_view.VIEW_MODE_FULL
-    )
+    # 渲染模式：**默认 window**（与 ``build`` 同一个解析器，两条命令默认档必须一致）。
+    mode = _resolve_view_mode(args)
     _warn_missing_sidecars(refined_dir, mode)
     if args.all:
         # 整批：**名单由 select_archives 定**（复核档优先）。直接 glob 会让
@@ -5638,15 +5665,21 @@ def build_parser() -> argparse.ArgumentParser:
                          "并存时会显式报「混批」。同口径批次用 pre_action")
     bd.add_argument("--refined-dir", default=None,
                     help="**精炼旁挂目录**（默认 output/pipeline/refined/）。"
-                         "按存档名读旁挂，用模型选出的行重建正文；"
-                         "读不到就**整条回退完整原文**（不裁剪）")
+                         "只在 --mode semantic 下用：按存档名读旁挂，用模型选出的"
+                         "行重建正文；读不到就**整条回退完整原文**（不裁剪）")
+    bd.add_argument("--mode", choices=("window", "semantic", "full"),
+                    default=None,
+                    help="**渲染模式**（默认 window）：window = 按 agent 运行时"
+                         "回执的窗口投影（正文 4000 字 / 元素 50 条 / 链接 20 条，"
+                         "读原语各按自己的窗口）——模型当时看到什么，训练就喂什么；"
+                         "semantic = 正文 / 元素 / 链接三段都由模型选，渲染层逐字"
+                         "重建（要配 --refined-dir）；full = 完整保留 P1 原文")
     bd.add_argument("--semantic", dest="semantic", action="store_true",
-                    default=True,
-                    help="**语义渲染（默认开启）**：正文 / 元素 / 链接三段都由"
-                         "模型选，渲染层按模型的选择逐字重建，**没有字数硬顶**。"
-                         "旁挂不可用时**整条回退完整原文**，不做规则裁剪")
+                    default=None,
+                    help="旧开关，等价 --mode semantic：模型选行重建，"
+                         "**没有字数硬顶**；旁挂不可用时**整条回退完整原文**")
     bd.add_argument("--no-semantic", dest="semantic", action="store_false",
-                    help="**关闭语义渲染**，回归 full（完整保留 P1 原文）")
+                    help="旧开关，等价 --mode full（完整保留 P1 原文）")
     bd.set_defaults(func=cmd_build)
 
     tv = sub.add_parser(
@@ -5678,13 +5711,20 @@ def build_parser() -> argparse.ArgumentParser:
                     help="显式关闭过渡期回填（缺字段就 skipped，不静默派生）")
     tv.add_argument("--refined-dir", default=None,
                     help="**精炼旁挂目录**（默认 output/pipeline/refined/）。"
-                         "读不到就**整条回退完整原文**（不裁剪）")
+                         "只在 --mode semantic 下用；读不到就**整条回退完整原文**"
+                         "（不裁剪）")
+    tv.add_argument("--mode", choices=("window", "semantic", "full"),
+                    default=None,
+                    help="**渲染模式**（默认 window，与 build 同一个解析器）："
+                         "window = 按 agent 运行时回执的窗口投影；semantic = "
+                         "模型选行逐字重建（要配 --refined-dir）；full = 完整"
+                         "保留 P1 原文")
     tv.add_argument("--semantic", dest="semantic", action="store_true",
-                    default=True,
-                    help="**语义渲染（默认开启）**：正文 / 元素 / 链接三段都由"
-                         "模型选，**没有字数硬顶**；旁挂不可用时整条回退原文")
+                    default=None,
+                    help="旧开关，等价 --mode semantic：模型选行，**没有字数硬顶**；"
+                         "旁挂不可用时整条回退原文")
     tv.add_argument("--no-semantic", dest="semantic", action="store_false",
-                    help="**关闭语义渲染**，回归 full（完整保留 P1 原文）")
+                    help="旧开关，等价 --mode full（完整保留 P1 原文）")
     tv.set_defaults(func=cmd_task_view)
 
     rf = sub.add_parser(

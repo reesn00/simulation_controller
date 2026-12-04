@@ -582,6 +582,13 @@ class SiteOutcomeView:
     landed_url: str
     #: 配到的结论（``None`` = 没配到）。
     outcome: OutcomeRef | None
+    #: 候选链接的**标题**（P1 ``candidates[]`` 里按网址配到的 ``text``）。
+    #:
+    #: 运行时任务视图（``agent_loop._task_view``）给 agent 的 ``site_title``
+    #: 就是它——P3 / T 的首轮 user 要把「任务提供的候选网址」列出来，
+    #: 光给一串跳转网址模型对不上它刚在搜索页正文里看到的是哪一条。
+    #: 配不到 ⇒ 空串（老存档 / 候选不在 ``candidates[]`` 里），**不猜**。
+    site_title: str = ""
     #: 这个访问点占**全局步号**的起点（含）。
     step_start: int = 0
     #: 这个访问点占全局步号的终点（**不含**）。区间为空 = 该站点没有动作步。
@@ -610,6 +617,7 @@ class SiteOutcomeView:
             "index": self.index,
             "url": self.url,
             "landed_url": self.landed_url,
+            "site_title": self.site_title,
             "outcome": self.outcome.to_json() if self.outcome else None,
             "step_start": self.step_start,
             "step_end": self.step_end,
@@ -1562,6 +1570,15 @@ def split_archive_report(path: str | Path) -> SplitResult:
     # ── 站点级明细（裁定 ③：留作轨迹内细节，不切成独立样本）─────────
     outcomes = archive.get("outcomes") or []
     site_outcomes: list[SiteOutcomeView] = []
+    #: 候选网址 → 标题（``candidates[].text``）。按**网址**配，不按位置——
+    #: 候选行的顺序与访问顺序不是一回事（``max_per_host`` 之类会跳过一些）。
+    candidate_titles: dict[str, str] = {}
+    for cand in archive.get("candidates") or ():
+        if not isinstance(cand, Mapping):
+            continue
+        cand_url = str(cand.get("url") or "")
+        if cand_url:
+            candidate_titles.setdefault(cand_url, str(cand.get("text") or ""))
     # 被剔站点对应的 outcome 在 ``outcomes[]`` 里的下标——任务级结论要
     # 在**剔后**的集合上取（见本函数 docstring）。
     excluded_outcome_indices: set[int] = set()
@@ -1617,6 +1634,7 @@ def split_archive_report(path: str | Path) -> SplitResult:
                 index=i,
                 url=str(visit.get("url") or ""),
                 landed_url=str(visit.get("landed_url") or ""),
+                site_title=candidate_titles.get(str(visit.get("url") or ""), ""),
                 outcome=ref,
                 step_start=step_start,
                 step_end=step_end,

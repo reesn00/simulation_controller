@@ -78,7 +78,38 @@ ELEMENT_COUNT_LIMIT = 200
 #: 页面信息记录」）。
 LINK_COUNT_LIMIT = 200
 
+#: **agent 运行时回执投影**的三个窗口（2026-12-04 · 窗口投影档）。
+#:
+#: 口径与 :func:`trajectory_pipeline.executor.agent_loop._render_observation`
+#: 逐字相同——那一份是**模型当场看到的**（正文前 4000 字、元素前 50 条、
+#: 链接前 20 条）。训练观察的 ``window`` 档按同一组数投影，于是
+#: 「模型当时看到什么，训练就喂什么」。
+#:
+#: ⚠️ **为什么真源放这里**：采集 / 落盘上限（上面的常量）与**送模型那一层**
+#: 的窗口是两个不同的数——前者管「证据存多少」，后者管「模型看多少」。
+#: 两者混用会让训练观察比推理时宽或窄，而那正是「训推分布不一致」。
+#: 放在同一个模块里，是为了让 ``executor``（运行时）与 ``assembler``
+#: （训练态渲染）**都从这里取**——assembler 不 import executor 是契约，
+#: 所以这组数必须住在 ``common/``。
+AGENT_BODY_WINDOW = 4000
+AGENT_ELEMENT_WINDOW = 50
+AGENT_LINK_WINDOW = 20
+
+#: **读原语**的窗口（方案 23 R4-1）：越过普通回执，但仍以 P1 能存下的量为上限。
+#: 读是模型主动要的，所以给得比推送多；元素 / 链接两条与
+#: :data:`ELEMENT_COUNT_LIMIT` / :data:`LINK_COUNT_LIMIT` 同值——读到的
+#: 东西必须全部在取证侧查得到（否则「模型看过、存档没存」）。
+AGENT_READ_BODY_CHARS = 6000
+AGENT_READ_ELEMENT_LIMIT = ELEMENT_COUNT_LIMIT
+AGENT_READ_LINK_LIMIT = LINK_COUNT_LIMIT
+
 __all__ = [
+    "AGENT_BODY_WINDOW",
+    "AGENT_ELEMENT_WINDOW",
+    "AGENT_LINK_WINDOW",
+    "AGENT_READ_BODY_CHARS",
+    "AGENT_READ_ELEMENT_LIMIT",
+    "AGENT_READ_LINK_LIMIT",
     "BODY_BUDGET_CHARS",
     "ELEMENT_COUNT_LIMIT",
     "ELEMENT_NAME_LIMIT",

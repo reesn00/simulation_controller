@@ -122,7 +122,7 @@ class Test完整兜底:
         _semantic_index(kept=[]),
     ])
     def test_优化不可用等于full原文(self, index):
-        plain = observation_view.render(_obs())
+        plain = observation_view.render(_obs(), mode=observation_view.VIEW_MODE_FULL)
         out = _render(index)
         assert out["body_text"] == plain["body_text"] == _BODY
         assert out["interactive_elements"] == plain["interactive_elements"] == _ELEMENTS
@@ -186,8 +186,10 @@ class Test记账:
         out = _render(_semantic_index(kept=["主演：姜文 周润发"]))
         assert set(out["truncated"]) == {"source", "view"}
 
-    def test_默认模式完整保留且不谎报回退(self):
-        plain = observation_view.render(_obs())
+    def test_full档完整保留且不谎报回退(self):
+        """``full`` 档逐字保留。默认档已换成 ``window``（2026-12-04），
+        默认档的契约在 ``test_window_view.py``——这里显式传 ``full``。"""
+        plain = observation_view.render(_obs(), mode=observation_view.VIEW_MODE_FULL)
         assert plain["view_mode"] == observation_view.VIEW_MODE_FULL
         assert plain["semantic_fallback"] is False
         assert plain["body_text"] == _BODY

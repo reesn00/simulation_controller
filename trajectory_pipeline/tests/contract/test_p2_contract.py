@@ -260,11 +260,18 @@ class TestClosingDispositionDrift:
 # ── A5：训练观察全文保真 ──────────────────────────────────────────────
 
 class TestTruncationIsVisible:
+    """``full`` 档：全文保真、本层不裁剪。
+
+    ⚠️ **显式传 ``full``**：默认档 2026-12-04 起是 ``window``（按 agent
+    运行时回执的窗口投影，那一档**会**裁剪并置 ``truncated.view``）。默认
+    档的契约在 ``tests/unit/test_window_view.py``。
+    """
+
     def test_本层不裁剪也不写裁剪limits(self):
         out = observation_view.render({
             "url": "u", "body_text": "字" * 5000,
             "interactive_elements": [], "links": [],
-        })
+        }, mode=observation_view.VIEW_MODE_FULL)
         assert out["limits"]["body_chars"] is None
         assert out["limits"]["cropped"] is False
         assert out["truncated"] == {"source": False, "view": False}
@@ -276,13 +283,14 @@ class TestTruncationIsVisible:
         out = observation_view.render({
             "url": "u", "body_text": body,
             "interactive_elements": [], "links": [],
-        }, keep=(target,))
+        }, keep=(target,), mode=observation_view.VIEW_MODE_FULL)
         assert out["body_text"] == body
         assert out["limits"]["cropped"] is False
         assert out["truncated"]["view"] is False
 
     def test_没裁剪时不谎报(self):
-        out = observation_view.render({"url": "u", "body_text": "短"})
+        out = observation_view.render({"url": "u", "body_text": "短"},
+                                       mode=observation_view.VIEW_MODE_FULL)
         assert out["limits"] == {
             "body_chars": None, "elements": None, "links": None,
             "body_lines_dropped": None, "elements_dropped": None,
@@ -292,22 +300,29 @@ class TestTruncationIsVisible:
 
     def test_上游截断透传且与本层分列(self):
         out = observation_view.render({"url": "u", "body_text": "字" * 5000,
-                                       "truncated": True})
+                                       "truncated": True},
+                                      mode=observation_view.VIEW_MODE_FULL)
         assert out["truncated"] == {"source": True, "view": False}
 
     def test_降级项原样透传(self):
         out = observation_view.render({"url": "u", "body_text": "b",
-                                       "degraded": ["links_empty"]})
+                                       "degraded": ["links_empty"]},
+                                      mode=observation_view.VIEW_MODE_FULL)
         assert out["degraded"] == ["links_empty"]
 
     def test_老存档的预览正文被点名(self):
-        out = observation_view.render({"url": "u", "body_preview": "只有前四百字"})
+        out = observation_view.render({"url": "u", "body_preview": "只有前四百字"},
+                                      mode=observation_view.VIEW_MODE_FULL)
         assert out["body_source"] == "body_preview_only"
         assert out["body_chars"] == 6
 
     def test_缺观察时不编内容(self):
-        assert observation_view.render(None)["body_text"] == ""
-        assert "observation_missing" in observation_view.render(None)["degraded"]
+        assert observation_view.render(
+            None, mode=observation_view.VIEW_MODE_FULL,
+        )["body_text"] == ""
+        assert "observation_missing" in observation_view.render(
+            None, mode=observation_view.VIEW_MODE_FULL,
+        )["degraded"]
 
 
 # ── A6：精炼分支（方案 25）────────────────────────────────────────────
@@ -688,10 +703,13 @@ class Test语义渲染分支:
         )
         assert "主演：姜文 周润发" in out["body_text"]
 
-    # ── 默认 full 路径全文保真 ────────────────────────────────────
+    # ── full 路径全文保真 ─────────────────────────────────────────
+    # 默认档 2026-12-04 起是 ``window``，这里显式传 ``full``。
 
     def test_full路径不受字数限制(self):
-        plain = observation_view.render(self._obs())
+        plain = observation_view.render(
+            self._obs(), mode=observation_view.VIEW_MODE_FULL,
+        )
         assert plain["view_mode"] == observation_view.VIEW_MODE_FULL
         assert plain["semantic_fallback"] is False
         assert plain["body_text"] == self.BODY
@@ -699,7 +717,9 @@ class Test语义渲染分支:
 
     def test_full路径超长正文也不裁剪(self):
         long_body = "\n".join(f"第 {i} 行内容内容内容" for i in range(100))
-        out = observation_view.render(self._obs(body_text=long_body))
+        out = observation_view.render(
+            self._obs(body_text=long_body), mode=observation_view.VIEW_MODE_FULL,
+        )
         assert out["body_text"] == long_body
         assert out["truncated"]["view"] is False
         assert out["limits"]["cropped"] is False
