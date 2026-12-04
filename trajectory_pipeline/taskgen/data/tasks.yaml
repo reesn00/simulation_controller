@@ -3634,9 +3634,9 @@ tasks:
   dimension: 角色动机/使用场景
   explain: 老年用户场景（分布外泛化样本）
   scenario: media_lookup_standard
-  initial_request: 我是退休老人，眼睛不太好，想找老电影《地道战》《地雷战》《英雄儿女》高清在线资源，希望有清晰的字幕便于跟读
+  initial_request: 我是退休老人，想找老电影《地道战》《地雷战》《英雄儿女》高清在线资源
   intent:
-    goal: 我是退休老人，眼睛不太好，想找老电影《地道战》《地雷战》《英雄儿女》高清在线资源，希望有清晰的字幕便于跟读
+    goal: 我是退休老人，想找老电影《地道战》《地雷战》《英雄儿女》高清在线资源
     priorities:
     - priority: required
       requirement: 回复必须包含清晰的播放网址，注明字幕清晰度和字号
