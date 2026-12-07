@@ -212,18 +212,35 @@ class Test渲染模式:
         assert body in rendered
         assert "本次裁剪" not in rendered
 
-    def test_默认是window且切过的观察带裁剪标记(self, tmp_path):
-        """T 与 P3 默认档必须一致（两段投影逐字同款）——默认 ``window``，
-        超出窗口的正文被切掉并带 ``[内容不完整: 本次裁剪]``。"""
+    def _long_body_arc(self):
         body = "甲" * 4000 + "乙" * 1000
-        arc = _archive(steps=[{
+        return _archive(steps=[{
             "action": {"tool": "goto", "params": {"url": "https://s.test"},
                        "origin": "model", "target": None},
             "observation": _obs("https://s.test", body_text=body), "error": "",
             "rationale": None,
-        }])
+        }]), body
+
+    def test_默认semantic无旁挂整条回退全文(self, tmp_path):
+        """T 与 P3 默认档必须一致——不给开关 ⇒ ``semantic``；没有旁挂
+        ⇒ 整条回退 ``full``（正文全文，不带裁剪标记）。"""
+        arc, body = self._long_body_arc()
         _write_batch(tmp_path, arc)
         assert cli.cmd_task_view(_ns(out=str(tmp_path), all=True)) == 0
+        payload = json.loads((tmp_path / "task_views" / "T001__a1.json")
+                             .read_text(encoding="utf-8"))
+        rendered = json.dumps(payload, ensure_ascii=False)
+        assert body in rendered
+        assert "[内容不完整: 本次裁剪]" not in rendered
+
+    def test_window档切过的观察带裁剪标记(self, tmp_path):
+        """显式 ``--mode window``：超出窗口的正文被切掉并带
+        ``[内容不完整: 本次裁剪]``。"""
+        arc, body = self._long_body_arc()
+        _write_batch(tmp_path, arc)
+        assert cli.cmd_task_view(
+            _ns(out=str(tmp_path), all=True, mode="window"),
+        ) == 0
         payload = json.loads((tmp_path / "task_views" / "T001__a1.json")
                              .read_text(encoding="utf-8"))
         rendered = json.dumps(payload, ensure_ascii=False)

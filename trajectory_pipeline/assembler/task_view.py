@@ -35,9 +35,10 @@ import**——交接面是格式不是对象）：
 
 4. **P1 observation 是取证态**（full 6000 字符 / 80 元素 / 200 链接），
    经 :func:`~trajectory_pipeline.assembler.observation_view.render`
-   渲染训练观察再经 :func:`~trajectory_pipeline.assembler.views.render_observation`
-   排版——默认完整保留 P1 原文；只有 semantic 模式且旁挂有效时才按模型
-   选择逐字删除噪声与冗余。
+渲染训练观察再经 :func:`~trajectory_pipeline.assembler.views.render_observation`
+    排版——默认按模型选择逐字删除噪声与冗余（``semantic``，旁挂不可用或
+    对不上时整条回退 ``full`` 完整原文）；``window`` 档按 agent 运行时回执
+    的窗口投影。
 
 5. **观察 / 动作 / 思考逐步对齐**（同 P3 第 6 条判断）。``infrastructure``
    步整步跳过——消息流里不存在的动作不该占号（与 P3 第 2 条判断同款）。
@@ -382,13 +383,14 @@ def _render_observation(
     keep: Sequence[str] = (),
     action_error: str = "",
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> str:
     """P1 取证态 observation → 训练态文本。
 
-    两段：① 经 :func:`observation_view.render` 渲染训练态观察——默认
-    ``window`` 按 agent 运行时回执的窗口投影，``full`` 完整保留 P1 原文，
-    ``semantic`` 仅在旁挂有效时逐字删除模型选出的噪声与冗余；② 再经
+两段：① 经 :func:`observation_view.render` 渲染训练态观察——默认
+    ``semantic`` 按旁挂里模型选出的行逐字删除噪声与冗余（旁挂不可用或
+    对不上时整条回退 ``full``），``window`` 按 agent 运行时回执的窗口投影，
+    ``full`` 完整保留 P1 原文；② 再经
     :func:`_render_observation_text` 排版成 ``标题：... 网址：...`` 形态。
 
     ⚠️ **元素/链接数是 200 / 200**（H-41 阶段 1：落盘层上限由 80 抬到
@@ -456,7 +458,7 @@ def _screened_task_steps(
     archive: Mapping[str, Any],
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> tuple[list[_TaskStep], screen.Screening]:
     """整条 run 的可见步 + 训练筛选（死循环剔出 / 重复标记）。
 
@@ -736,7 +738,7 @@ def to_task_messages(
     archive: Mapping[str, Any],
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> list[dict[str, Any]]:
     """通用 ``{role, content}`` 序列（per-Run 完整对话流）。
 
@@ -800,7 +802,7 @@ def to_task_openai_messages(
     archive: Mapping[str, Any],
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> list[dict[str, Any]]:
     """OpenAI function-calling 形态（per-Run）。
 
@@ -1074,7 +1076,7 @@ def to_task_meta(
     *,
     source_archive: str = "",
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> dict[str, Any]:
     """元数据（per-Run）。训练代码不看它，人工复核与批次筛选看它。
 
@@ -1326,7 +1328,7 @@ def build_task_view(
     source_archive: str = "",
     include_legacy: bool = False,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> TaskViewRenderResult:
     """把一份 P1 JSON dict 渲染成 T 视图 dict + 落盘到 storage。
 
@@ -1505,7 +1507,7 @@ def build_all_task_views(
     include_legacy: bool = False,
     prune_stale: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> TaskViewBatchReport:
     """读一整个 P1 目录，逐份渲染 T 视图并落盘。
 
@@ -1550,9 +1552,9 @@ def build_all_task_views(
         refined_dir: **精炼旁挂目录**（方案 25）。``None`` = 不做精炼
             （默认）；给了就按存档名逐份读旁挂，读不到 = 那份没精炼过
             ⇒ 完整保留原文。
-        mode: **渲染模式**：``window``（默认，按 agent 运行时回执的窗口投影）、
-            ``full``（完整保留原文）或 ``semantic``（模型只做删除，失败回退
-            原文；需要配 ``refined_dir``）。
+mode: **渲染模式**：``semantic``（默认，模型只做删除，失败回退
+            原文；需要配 ``refined_dir``）、``window``（按 agent 运行时回执的
+            窗口投影）或 ``full``（完整保留原文）。
 
     Returns:
         :class:`TaskViewBatchReport`——一次返回整批 ``TaskViewRenderResult``。

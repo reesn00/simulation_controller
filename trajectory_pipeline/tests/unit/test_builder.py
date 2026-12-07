@@ -180,8 +180,8 @@ class Test观察裁剪:
         assert elem == {"tag": "button", "label": "播放"}
 
     def test_训练态观察带limits(self, tmp_path):
-        """``full`` 档：全文保真、``limits`` 不谎报。默认档已换成 ``window``
-        （2026-12-04），所以这里显式传 ``full``；默认档见下一条。"""
+        """``full`` 档：全文保真、``limits`` 不谎报。默认档是 ``semantic``
+        （2026-12-07），所以这里显式传 ``full``；窗口档见下一条。"""
         long_body = "x" * 5000
         src = _write(tmp_path, _arc(search_observation=_obs("u", body_text=long_body)))
         builder.build_from_archive(
@@ -199,12 +199,32 @@ class Test观察裁剪:
         assert obs["limits"]["cropped"] is False
         assert obs["truncated"] == {"source": False, "view": False}
 
-    def test_默认窗口档切过的观察如实报账(self, tmp_path):
-        """不给 ``mode`` ⇒ ``window``（按 agent 运行时回执的窗口投影）：
-        正文切在 4000 字上，``truncated.view`` 置真、``limits`` 记上限。"""
+    def test_默认semantic无旁挂回退全文(self, tmp_path):
+        """不给 ``mode`` ⇒ ``semantic``；没有旁挂 ⇒ 整条回退 ``full``：
+        正文全文、``truncated.view`` 假、``semantic_fallback`` 真。"""
         long_body = "x" * 5000
         src = _write(tmp_path, _arc(search_observation=_obs("u", body_text=long_body)))
         builder.build_from_archive(src, root=tmp_path, overwrite=True)
+        out = builder.samples_dir(tmp_path)
+        sample = json.loads(
+            (out / "T001__abc123.json").read_text(encoding="utf-8")
+        )
+        obs = sample["six"]["observations"][0]
+        assert obs["view_mode"] == observation_view.VIEW_MODE_FULL
+        assert obs["semantic_fallback"] is True
+        assert obs["body_text"] == long_body
+        assert obs["body_chars"] == len(long_body)
+        assert obs["truncated"] == {"source": False, "view": False}
+
+    def test_window档切过的观察如实报账(self, tmp_path):
+        """显式 ``mode="window"``：正文切在 4000 字上，``truncated.view``
+        置真、``limits`` 记上限。"""
+        long_body = "x" * 5000
+        src = _write(tmp_path, _arc(search_observation=_obs("u", body_text=long_body)))
+        builder.build_from_archive(
+            src, root=tmp_path, overwrite=True,
+            mode=observation_view.VIEW_MODE_WINDOW,
+        )
         out = builder.samples_dir(tmp_path)
         sample = json.loads(
             (out / "T001__abc123.json").read_text(encoding="utf-8")

@@ -262,9 +262,9 @@ class TestClosingDispositionDrift:
 class TestTruncationIsVisible:
     """``full`` 档：全文保真、本层不裁剪。
 
-    ⚠️ **显式传 ``full``**：默认档 2026-12-04 起是 ``window``（按 agent
-    运行时回执的窗口投影，那一档**会**裁剪并置 ``truncated.view``）。默认
-    档的契约在 ``tests/unit/test_window_view.py``。
+⚠️ **显式传 ``full``**：默认档 2026-12-07 起是 ``semantic``（模型选行
+    重建，缺旁挂回退完整原文），``window`` 档**会**裁剪并置
+    ``truncated.view``。窗口档的契约在 ``tests/unit/test_window_view.py``。
     """
 
     def test_本层不裁剪也不写裁剪limits(self):
@@ -704,7 +704,7 @@ class Test语义渲染分支:
         assert "主演：姜文 周润发" in out["body_text"]
 
     # ── full 路径全文保真 ─────────────────────────────────────────
-    # 默认档 2026-12-04 起是 ``window``，这里显式传 ``full``。
+    # 默认档 2026-12-07 起是 ``semantic``，这里显式传 ``full``。
 
     def test_full路径不受字数限制(self):
         plain = observation_view.render(

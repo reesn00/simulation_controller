@@ -26,6 +26,13 @@ from trajectory_pipeline.perception.base import (
 )
 
 
+def _win(obs, **kw):
+    """窗口档必须**显式**给——默认档 2026-12-07 起是 ``semantic``。"""
+    return observation_view.render(
+        obs, mode=observation_view.VIEW_MODE_WINDOW, **kw,
+    )
+
+
 def _elems(n, *, start=0):
     return [
         {"ref": f"e{i + 1}", "role": "link", "name": f"入口{i}"}
@@ -51,16 +58,18 @@ def _obs(**kw):
 
 
 class Test默认档:
-    def test_默认是window(self):
+    def test_默认是semantic_无旁挂回退full(self):
         out = observation_view.render(_obs(body_text="短"))
-        assert out["view_mode"] == observation_view.VIEW_MODE_WINDOW
+        assert out["semantic_fallback"] is True
+        assert out["view_mode"] == observation_view.VIEW_MODE_FULL
 
-    def test_render_all默认也是window(self):
+    def test_render_all默认同款(self):
         out = observation_view.render_all([_obs(body_text="短")])
-        assert out[0]["view_mode"] == observation_view.VIEW_MODE_WINDOW
+        assert out[0]["semantic_fallback"] is True
+        assert out[0]["view_mode"] == observation_view.VIEW_MODE_FULL
 
     def test_没切时不谎报(self):
-        out = observation_view.render(_obs(body_text="短"))
+        out = _win(_obs(body_text="短"))
         assert out["truncated"] == {"source": False, "view": False}
         assert out["limits"] == {
             "body_chars": None, "elements": None, "links": None,
@@ -68,10 +77,15 @@ class Test默认档:
             "links_dropped": None, "cropped": False,
         }
 
-    def test_空观察也走window(self):
+    def test_空观察也走semantic(self):
         out = observation_view.render(None)
-        assert out["view_mode"] == observation_view.VIEW_MODE_WINDOW
+        assert out["view_mode"] == observation_view.VIEW_MODE_SEMANTIC
         assert "observation_missing" in out["degraded"]
+
+    def test_显式window仍可给(self):
+        out = _win(_obs(body_text="短"))
+        assert out["view_mode"] == observation_view.VIEW_MODE_WINDOW
+        assert out["semantic_fallback"] is False
 
     def test_认不出的模式直接报错(self):
         with pytest.raises(ValueError):
@@ -81,7 +95,7 @@ class Test默认档:
 class Test窗口宽度:
     def test_普通回执按正文4000元素50链接20(self):
         body = "字" * 5000
-        out = observation_view.render(_obs(
+        out = _win(_obs(
             body_text=body, interactive_elements=_elems(80), links=_links(40),
         ))
         assert out["body_text"] == body[:4000]
@@ -92,7 +106,7 @@ class Test窗口宽度:
 
     def test_snapshot读按6000字(self):
         body = "字" * 7000
-        out = observation_view.render(_obs(
+        out = _win(_obs(
             read="snapshot", body_text=body,
             interactive_elements=_elems(80), links=_links(40),
         ))
@@ -101,7 +115,7 @@ class Test窗口宽度:
         assert out["links"] == []
 
     def test_interactive读按200条(self):
-        out = observation_view.render(_obs(
+        out = _win(_obs(
             read="interactive", body_text="不渲染",
             interactive_elements=_elems(250), links=_links(40),
         ))
@@ -110,7 +124,7 @@ class Test窗口宽度:
         assert out["links"] == []
 
     def test_links读按200条(self):
-        out = observation_view.render(_obs(
+        out = _win(_obs(
             read="links", body_text="不渲染",
             interactive_elements=_elems(80), links=_links(250),
         ))
@@ -132,7 +146,7 @@ class Test窗口宽度:
             {"text": "播放", "href": "https://x.test/play"},
             {"text": "播放", "href": "https://x.test/play"},
         ]
-        out = observation_view.render(_obs(
+        out = _win(_obs(
             body_text="首页\n登录", interactive_elements=elems, links=links,
         ))
         assert out["body_text"] == "首页\n登录"
@@ -143,7 +157,7 @@ class Test窗口宽度:
         """``keep`` 是 ``semantic`` 档的口径（目标无条件补回）；``window``
         档只按窗口切——目标在不在窗口里是**运行时事实**。"""
         elems = _elems(80)
-        out = observation_view.render(
+        out = _win(
             _obs(interactive_elements=elems), keep=("入口79",),
         )
         assert len(out["interactive_elements"]) == 50
@@ -165,7 +179,7 @@ class Test窗口宽度:
             "kept": ["第一行"], "elements": [], "links": [],
             "source": "llm", "protocol": refine_sidecar.ENTRY_PROTOCOL,
         }}
-        out = observation_view.render(obs, refined=index)
+        out = _win(obs, refined=index)
         assert out["body_text"] == body
         assert out["body_refined"] is False
         assert out["semantic_fallback"] is False
@@ -174,14 +188,14 @@ class Test窗口宽度:
 
 class Test记账:
     def test_切过就置view真并记上限(self):
-        out = observation_view.render(_obs(body_text="字" * 5000))
+        out = _win(_obs(body_text="字" * 5000))
         assert out["truncated"] == {"source": False, "view": True}
         assert out["limits"]["body_chars"] == 4000
         assert out["limits"]["cropped"] is True
         assert out["body_chars"] == 4000
 
     def test_元素链接切过记条数(self):
-        out = observation_view.render(_obs(
+        out = _win(_obs(
             body_text="短", interactive_elements=_elems(80), links=_links(40),
         ))
         assert out["truncated"]["view"] is True
@@ -191,13 +205,13 @@ class Test记账:
         assert out["limits"]["links_dropped"] == 20
 
     def test_上游截断与本层分列(self):
-        cut = observation_view.render(_obs(body_text="字" * 5000, truncated=True))
+        cut = _win(_obs(body_text="字" * 5000, truncated=True))
         assert cut["truncated"] == {"source": True, "view": True}
-        only_source = observation_view.render(_obs(body_text="短", truncated=True))
+        only_source = _win(_obs(body_text="短", truncated=True))
         assert only_source["truncated"] == {"source": True, "view": False}
 
     def test_契约形状不漂(self):
-        out = observation_view.render(_obs(
+        out = _win(_obs(
             body_text="字" * 5000, interactive_elements=_elems(80), links=_links(40),
         ))
         assert set(out["limits"]) == {
@@ -210,11 +224,11 @@ class Test记账:
         assert out["links_refined"] is False
 
     def test_训练文本带裁剪标记(self):
-        cut = observation_view.render(_obs(
+        cut = _win(_obs(
             body_text="字" * 5000, interactive_elements=_elems(80), links=_links(40),
         ))
         assert "[内容不完整: 本次裁剪]" in views.render_observation(cut)
-        whole = observation_view.render(_obs(body_text="短"))
+        whole = _win(_obs(body_text="短"))
         assert "内容不完整" not in views.render_observation(whole)
 
 
@@ -253,7 +267,7 @@ class Test与运行时同源:
             video_tag_count=1, iframe_count=2,
         )
         payload = json.loads(agent_loop._render_observation(obs))
-        out = observation_view.render({
+        out = _win({
             "url": obs.url, "page_title": obs.page_title,
             "body_text": obs.body_text,
             "interactive_elements": [
@@ -295,7 +309,7 @@ class Test与运行时同源:
             read=read,
         )
         payload = json.loads(agent_loop._render_observation(obs))
-        out = observation_view.render({
+        out = _win({
             "url": obs.url, "page_title": obs.page_title,
             "body_text": obs.body_text,
             "interactive_elements": [

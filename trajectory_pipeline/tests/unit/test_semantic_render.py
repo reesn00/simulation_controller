@@ -187,8 +187,8 @@ class Test记账:
         assert set(out["truncated"]) == {"source", "view"}
 
     def test_full档完整保留且不谎报回退(self):
-        """``full`` 档逐字保留。默认档已换成 ``window``（2026-12-04），
-        默认档的契约在 ``test_window_view.py``——这里显式传 ``full``。"""
+        """``full`` 档逐字保留。默认档 2026-12-07 起是 ``semantic``，
+        窗口档的契约在 ``test_window_view.py``——这里显式传 ``full``。"""
         plain = observation_view.render(_obs(), mode=observation_view.VIEW_MODE_FULL)
         assert plain["view_mode"] == observation_view.VIEW_MODE_FULL
         assert plain["semantic_fallback"] is False

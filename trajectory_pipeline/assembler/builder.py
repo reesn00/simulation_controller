@@ -13,9 +13,9 @@
    ``tests/contract/test_p2_contract.py::TestNoExecutorImport`` 用 AST 强制。
 3. **训练态观察走 :mod:`~trajectory_pipeline.assembler.observation_view`，
    不重新发明裁剪。** P1 是**取证态**（正文预算 200000 字符、200 元素、
-   200 链接——H-41 阶段 1 抬上来的数），P2 是**训练态**（默认 ``window``
-   按 agent 运行时回执的窗口投影；``full`` 完整保留 P1；``semantic`` 模式
-   由模型删除噪声、重复和冗余）。两边各取
+200 链接——H-41 阶段 1 抬上来的数），P2 是**训练态**（默认 ``semantic``
+   按精炼旁挂里模型选出的行逐字重建；``full`` 完整保留 P1；``window``
+   按 agent 运行时回执的窗口投影）。两边各取
    所需，但裁剪规则只在 observation_view 一处。builder 调 ``render()``，
    不调 ``view.limits``。
    ⚠️ **观察是「渲染完再交给 ``to_json``」的**（方案 26 §6.3 #10）：
@@ -311,13 +311,14 @@ def _sample_to_json(
     sample: Sample,
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> dict[str, Any]:
     """把 :class:`Sample` 序列化成可落盘 dict。
 
-    训练态观察是 :func:`observation_view.render` 的产物——默认按运行时
-    回执的窗口投影（``window``），``full`` 完整保留 P1 正文、元素和链接，
-    语义模式只按模型选择逐字删除。**不**直接
+训练态观察是 :func:`observation_view.render` 的产物——默认按精炼旁挂
+    里模型选出的行逐字重建（``semantic``，旁挂不可用时整条回退 ``full``），
+    ``full`` 完整保留 P1 正文、元素和链接，``window`` 按运行时回执的窗口
+    投影。**不**直接
     ``sample.to_json()`` 的 ``observations`` 字段，因为那条会保留 P1 全文——而 P2 是给模型看的，
     不是给门禁看的。
 
@@ -389,7 +390,7 @@ def _write_one(
     target_dir: Path,
     *,
     refined: Mapping[str, Any] | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> tuple[bool, str | None, RenderCounts]:
     """写一条样本到 ``target_dir / <sample_id>.json``。
 
@@ -520,7 +521,7 @@ def build_from_archive(
     era_filter: str = ERA_ALL,
     include_legacy: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> ArchiveBuildResult:
     """把一份 P1 存档切成 N 条样本并落盘。
 
@@ -694,7 +695,7 @@ def build_all(
     include_legacy: bool = False,
     prune_stale: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
 ) -> BuildReport:
     """把一批 P1 存档全切全落。
 
@@ -916,7 +917,7 @@ def build_failclosed_from_archive(
     root: str | Path | None = None,
     overwrite: bool = False,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
     cut_modes: Sequence[str] = failclosed.CUT_MODES,
 ) -> FailClosedBuildResult:
     """把一份 P1 存档切成**缺件负样本**并落盘。
@@ -999,7 +1000,7 @@ def build_failclosed_all(
     overwrite: bool = False,
     archive_filter: Sequence[str] | None = None,
     refined_dir: str | Path | None = None,
-    mode: str = observation_view.VIEW_MODE_WINDOW,
+    mode: str = observation_view.DEFAULT_VIEW_MODE,
     cut_modes: Sequence[str] = failclosed.CUT_MODES,
 ) -> tuple[FailClosedBuildResult, ...]:
     """整批造**缺件负样本**。

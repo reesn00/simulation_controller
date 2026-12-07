@@ -1,14 +1,15 @@
-"""训练态观察渲染：运行时窗口投影、完整原文或 LLM 去噪结果。
+"""训练态观察渲染：LLM 去噪结果、运行时窗口投影或完整原文。
 
 P1 是取证态原文。训练视图有三种合法形态：
 
-- ``window``（**默认**）：按 **agent 运行时回执的窗口**投影——模型当时
-  看到什么，训练就喂什么（正文前 4000 字、元素前 50 条、链接前 20 条；
-  读原语各按自己的窗口）。窗口数字的真源在
+- ``semantic``（**默认**）：按精炼旁挂中 LLM 的选择逐字重建，只允许删除
+  噪声、重复和冗余；旁挂缺失 / 对不上时**整条回退 ``full``**；
+- ``window``：按 **agent 运行时回执的窗口**投影——模型当时看到什么，训练
+  就喂什么（正文前 4000 字、元素前 50 条、链接前 20 条；读原语各按自己的
+  窗口）。窗口数字的真源在
   :mod:`trajectory_pipeline.common.field_limits`，与
   ``agent_loop._render_observation`` 取的是同一组数；
-- ``full``：原样保留 P1 正文、元素和链接，不做规则裁剪；
-- ``semantic``：按精炼旁挂中 LLM 的选择逐字重建，只允许删除噪声、重复和冗余。
+- ``full``：原样保留 P1 正文、元素和链接，不做规则裁剪。
 
 语义优化不可用时整条回退 ``full``，不得回退规则裁剪。``full`` 与
 ``semantic`` 永不产生 ``truncated.view=True``；``window`` 档**裁了就是裁了**
@@ -43,6 +44,15 @@ from trajectory_pipeline.common.elements import (
 VIEW_MODE_FULL = "full"
 VIEW_MODE_SEMANTIC = "semantic"
 VIEW_MODE_WINDOW = "window"
+
+#: **默认渲染档**（2026-12-07 起 `semantic`，精简优先）。
+#:
+#: 为什么要有这个常量：默认档原先散在 16 处默认参数里（本模块 2 处、
+#: ``builder`` 6 处、``task_view`` 7 处、``executor.cli`` 1 处），
+#: 换一次档要改十几处，漏一处就「命令默认 semantic、直接调 API 仍是
+#: window」——两套口径各自都合法，只是说的不是同一件事。
+#: ⇒ 默认值一律引用这里，**只改这一行就能换档**。
+DEFAULT_VIEW_MODE = VIEW_MODE_SEMANTIC
 
 
 def window_caps(read: str) -> tuple[int, int, int]:
@@ -330,12 +340,14 @@ def render(
     keep: Sequence[str] = (),
     action_error: str = "",
     refined: Mapping[str, Any] | None = None,
-    mode: str = VIEW_MODE_WINDOW,
+    mode: str = DEFAULT_VIEW_MODE,
 ) -> dict[str, Any]:
-    """渲染一条训练态观察；默认 ``window``，语义失败回退完整原文。
+    """渲染一条训练态观察；默认 ``semantic``，语义失败回退完整原文。
 
-    ``window`` 档按运行时回执的窗口切（:func:`window_caps`），不挑内容、
-    不用 ``keep`` / ``refined``；切掉任何一块都置 ``truncated.view``。
+    ``semantic`` 档按 ``refined`` 里模型选出的行逐字重建（旁挂缺失 /
+    对不上 ⇒ 走 ``full``）；``window`` 档按运行时回执的窗口切
+    （:func:`window_caps`），不挑内容、不用 ``keep`` / ``refined``，
+    切掉任何一块都置 ``truncated.view``。
     """
     if mode not in (VIEW_MODE_FULL, VIEW_MODE_SEMANTIC, VIEW_MODE_WINDOW):
         raise ValueError(f"认不出的渲染模式 {mode!r}")
@@ -495,7 +507,7 @@ def render_all(
     keeps: Sequence[Sequence[str]] | None = None,
     action_errors: Sequence[str] | None = None,
     refined: Mapping[str, Any] | None = None,
-    mode: str = VIEW_MODE_WINDOW,
+    mode: str = DEFAULT_VIEW_MODE,
 ) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for i, obs in enumerate(observations):
@@ -512,6 +524,7 @@ def render_all(
 
 
 __all__ = [
+    "DEFAULT_VIEW_MODE",
     "NAV_LINE_WORDS",
     "NOISE_LINE_RE",
     "TASK_KEYWORD_RE",

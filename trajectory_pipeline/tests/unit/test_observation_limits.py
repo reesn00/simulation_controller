@@ -31,8 +31,8 @@ def _elems(n):
 def _render(obs, **kw):
     """本文件盯的是 ``full`` 档的全文保真，所以**显式**传 ``full``。
 
-    ⚠️ 默认档 2026-12-04 起是 ``window``（按 agent 运行时回执的窗口投影），
-    不显式传的话本文件的每一条都会变成在测窗口档。默认档的契约在
+    ⚠️ 默认档 2026-12-07 起是 ``semantic``（模型选行重建，无旁挂回退完整
+    原文），不显式传的话本文件的每一条都会变成在测语义档。窗口档的契约在
     ``test_window_view.py``。
     """
     return observation_view.render(

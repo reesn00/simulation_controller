@@ -3654,16 +3654,18 @@ def _warn_missing_sidecars(refined_dir: Any, mode: str) -> None:
 
 
 def _resolve_view_mode(args: argparse.Namespace) -> str:
-    """命令行 → **渲染模式**（三档，默认 ``window``）。
+    """命令行 → **渲染模式**（三档，默认 ``semantic``）。
 
     - ``--mode {window,semantic,full}`` 显式给档；
     - ``--semantic`` / ``--no-semantic`` 是旧开关（分别落 ``semantic`` /
       ``full``），留着是为了不打断已有脚本；
-    - 都不给 ⇒ **默认 ``window``**（按 agent 运行时回执的窗口投影）。
+    - 都不给 ⇒ **默认 ``semantic``**（按精炼旁挂里模型选出的行逐字重建）。
 
-    ⚠️ **默认档换了**（2026-12-04）：此前默认是 ``semantic``。``semantic``
-    用「下一步动作的目标」预筛观察，训练侧看到的清单比推理时干净；``window``
-    只按窗口切，训推同形。
+    ⚠️ **默认档换回 ``semantic``**（2026-12-07）：2026-12-04 曾把默认改成
+    ``window``（按 agent 运行时回执的窗口投影，训推同形）；现在按「精简
+    优先」换回 ``semantic``。代价照旧：``semantic`` 用「下一步动作的目标」
+    （``keep``）预筛观察，训练侧看到的清单比推理时干净；旁挂缺失 / 对不上
+    时**整条回退完整原文**（``full``），**不是**回退窗口裁剪。
     """
     explicit = getattr(args, "mode", None)
     if explicit in (
@@ -3677,7 +3679,7 @@ def _resolve_view_mode(args: argparse.Namespace) -> str:
         return observation_view.VIEW_MODE_SEMANTIC
     if flag is False:
         return observation_view.VIEW_MODE_FULL
-    return observation_view.VIEW_MODE_WINDOW
+    return observation_view.DEFAULT_VIEW_MODE
 
 
 def cmd_build(args: argparse.Namespace) -> int:
@@ -3716,9 +3718,9 @@ def cmd_build(args: argparse.Namespace) -> int:
     refined_dir = getattr(args, "refined_dir", None)
     if refined_dir is None:
         refined_dir = storage_refined_dir(root)
-    # 渲染模式：**默认 window**（按 agent 运行时回执的窗口投影）；
-    # ``--mode semantic`` / ``--semantic`` 走模型选择，``--mode full`` /
-    # ``--no-semantic`` 完整保留 P1 原文。
+    # 渲染模式：**默认 semantic**（按精炼旁挂里模型选出的行逐字重建）；
+    # ``--mode window`` 走运行时窗口投影，``--mode full`` / ``--no-semantic``
+    # 完整保留 P1 原文。
     mode = _resolve_view_mode(args)
     # 只有重建 P2 时才用到旁挂；``--stage p3`` 不碰 refine，不该误报。
     if stage in ("p2", "all"):
@@ -3945,7 +3947,7 @@ def cmd_task_view(args: argparse.Namespace) -> int:
     refined_dir = getattr(args, "refined_dir", None)
     if refined_dir is None:
         refined_dir = storage_refined_dir(root)
-    # 渲染模式：**默认 window**（与 ``build`` 同一个解析器，两条命令默认档必须一致）。
+    # 渲染模式：**默认 semantic**（与 ``build`` 同一个解析器，两条命令默认档必须一致）。
     mode = _resolve_view_mode(args)
     _warn_missing_sidecars(refined_dir, mode)
     if args.all:
@@ -5669,11 +5671,11 @@ def build_parser() -> argparse.ArgumentParser:
                          "行重建正文；读不到就**整条回退完整原文**（不裁剪）")
     bd.add_argument("--mode", choices=("window", "semantic", "full"),
                     default=None,
-                    help="**渲染模式**（默认 window）：window = 按 agent 运行时"
+                    help="**渲染模式**（默认 semantic）：semantic = 正文 / 元素 /"
+                         "链接三段都由模型选，渲染层逐字重建（要配 --refined-dir；"
+                         "旁挂不可用时整条回退完整原文）；window = 按 agent 运行时"
                          "回执的窗口投影（正文 4000 字 / 元素 50 条 / 链接 20 条，"
-                         "读原语各按自己的窗口）——模型当时看到什么，训练就喂什么；"
-                         "semantic = 正文 / 元素 / 链接三段都由模型选，渲染层逐字"
-                         "重建（要配 --refined-dir）；full = 完整保留 P1 原文")
+                         "读原语各按自己的窗口）；full = 完整保留 P1 原文")
     bd.add_argument("--semantic", dest="semantic", action="store_true",
                     default=None,
                     help="旧开关，等价 --mode semantic：模型选行重建，"
@@ -5715,10 +5717,10 @@ def build_parser() -> argparse.ArgumentParser:
                          "（不裁剪）")
     tv.add_argument("--mode", choices=("window", "semantic", "full"),
                     default=None,
-                    help="**渲染模式**（默认 window，与 build 同一个解析器）："
-                         "window = 按 agent 运行时回执的窗口投影；semantic = "
-                         "模型选行逐字重建（要配 --refined-dir）；full = 完整"
-                         "保留 P1 原文")
+                    help="**渲染模式**（默认 semantic，与 build 同一个解析器）："
+                         "semantic = 模型选行逐字重建（要配 --refined-dir；旁挂"
+                         "不可用时整条回退完整原文）；window = 按 agent 运行时回执"
+                         "的窗口投影；full = 完整保留 P1 原文")
     tv.add_argument("--semantic", dest="semantic", action="store_true",
                     default=None,
                     help="旧开关，等价 --mode semantic：模型选行，**没有字数硬顶**；"
