@@ -107,6 +107,9 @@ def pool_member_keys(archive: Mapping[str, Any]) -> set[tuple[str, str]]:
             ``ledger.outcomes`` **同序**，见 ``orchestrator.RunRecord.to_json``），
             所以判定在写盘前就能算，不必回读文件。
     """
+    provenance = archive.get("provenance")
+    if isinstance(provenance, Mapping) and provenance.get("task_scope") in {"aggregate", "unknown_title"}:
+        return set()
     dropped = excluded_pool_keys(archive)
     out: set[tuple[str, str]] = set()
     for outcome in archive.get("outcomes") or ():

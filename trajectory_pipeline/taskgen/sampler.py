@@ -34,6 +34,7 @@ from typing import Any, Final, Mapping, Sequence
 from trajectory_pipeline.taskgen import normalizer as nz
 from trajectory_pipeline.taskgen.persona import renderer
 from trajectory_pipeline.taskgen.persona.library import PersonaLibrary
+from trajectory_pipeline.taskgen.persona.schema import DIMENSION_DOMAIN
 from trajectory_pipeline.taskgen.persona.schema import PersonaProfile
 from trajectory_pipeline.taskgen.skeleton import (
     TaskInstance,
@@ -134,9 +135,7 @@ class SamplingReport:
             )
         elif self.mode_distribution and len(self.mode_distribution) > 1:
             out.append(
-                f"全模式采样（含 W1 判据不匹配的 {self.mode_distribution}）；"
-                f"**产出里会有跑不了的条目**——执行端会跳过并记账。"
-                f"确认判分标准匹配再采，或去掉 --all-modes"
+                f"--all-modes 骨架分布 {self.mode_distribution}。聚合和未知片名任务采集站点证据，任务交付待复核。"
             )
         return tuple(out)
 
@@ -166,13 +165,9 @@ def sample_tasks(
 ) -> SampleBatch:
     """交叉采样 ``n`` 个任务实例。
 
-    ``w1_only=True``（默认）时排除 W1 跑不了的骨架。**设 False 请先读
-    :func:`executor.orchestrator` 的成功判据**——那不是"多跑点数据"，
-    是拿单站判据去评集合型任务，会把不完整的输出记成成功。
+    默认只采已知片名。全模式也采集合和描述检索，用于收集待复核的站点证据。
 
-    配对策略：先轮转骨架（保证**任务面**均匀），再轮转画像。
-    反过来（先画像）会让同一个骨架连着配很多画像，
-    于是"某部片子失败"变成"这个人设失败"——两种分布不能混。
+    先抽取有兼容画像的骨架，再按轮转维度的已有使用次数选择兼容画像。
     """
     all_skeletons = tuple(skeletons) if skeletons is not None else load_skeletons()
     pool = [s for s in all_skeletons if s.runnable_in_w1] if w1_only else list(all_skeletons)
@@ -207,32 +202,33 @@ def sample_tasks(
 
     rng = random.Random(f"{SALT}|{seed}|{n}")
 
-    # 每条样本都要**独立**取画像（允许重复），否则同一画像会连着配多个骨架，
-    # 切片表里出现人为的相关性。取重复的概率由库大小决定，这是有意的：
-    # 44 条画像要撑 300 条样本，重复不可避免，但顺序不该有规律。
-    personas: list[PersonaProfile] = []
-    excluded_compat = 0
-    while len(personas) < n:
-        p = library.profiles[rng.randrange(len(library.profiles))]
-        s = pool[rng.randrange(len(pool))]
-        if not renderer.is_compatible(p, s):
-            excluded_compat += 1
-            if excluded_compat > n * 20:      # 20 倍的尝试量还配不出来 → 停手
-                raise ValueError(
-                    f"尝试 {excluded_compat} 次仍配不出兼容组合；"
-                    f"人设与骨架的取值域可能已经不匹配，先查 library / skeleton"
-                )
-            continue
-        personas.append(p)
-
-    skeleton_seq = [pool[rng.randrange(len(pool))] for _ in range(n)]
-    personas = personas[:n]
+    unknown = set(strata) - DIMENSION_DOMAIN.keys()
+    if unknown:
+        raise ValueError(f"未知分层维度：{sorted(unknown)}")
+    compatible = {
+        sk.task_id: tuple(p for p in library.profiles if renderer.is_compatible(p, sk))
+        for sk in pool
+    }
+    runnable = [sk for sk in pool if compatible[sk.task_id]]
+    if not runnable:
+        raise ValueError("没有兼容的任务骨架与画像组合")
+    excluded_compat = sum(len(library) - len(profiles) for profiles in compatible.values())
+    usage = {dim: {value: 0 for value in DIMENSION_DOMAIN[dim]} for dim in strata}
 
     instances: list[TaskInstance] = []
     accepted = rejected = 0
     sk_usage: dict[str, int] = {}
     pp_usage: dict[str, int] = {}
-    for sk, pp in zip(skeleton_seq, personas):
+    for i in range(n):
+        sk = rng.choice(runnable)
+        profiles = compatible[sk.task_id]
+        if strata:
+            dim = strata[i % len(strata)]
+            least_used = min(usage[dim][str(getattr(p, dim))] for p in profiles)
+            profiles = tuple(p for p in profiles if usage[dim][str(getattr(p, dim))] == least_used)
+        pp = rng.choice(profiles)
+        for dim, counts in usage.items():
+            counts[str(getattr(pp, dim))] += 1
         res = renderer.render(sk, pp, seed=seed)
         inst = nz.build_instance(
             sk, pp,

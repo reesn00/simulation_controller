@@ -401,6 +401,7 @@ class AgentTask:
     #: 终局最多自报几条链接（任务③④）。**与外链校验的预算同一个数**：
     #: 多报一条就要多开一个 tab 真实访问一次，那是真金白银的往返。
     max_selected: int = 5
+    goal: str = ""
 
     def __post_init__(self) -> None:
         """未知的 kind **在构造期报错**。
@@ -1343,7 +1344,10 @@ def _system_prompt(task: AgentTask, budget: AgentBudget) -> str:
     契约例子**随提示词注入**（:data:`_WIRE_FORMAT` / :data:`_REPORT_FORMAT`）：
     契约与提示词同源，改一处改两处必然分叉，而分叉时模型看到的是旧契约。
     """
-    goal = _TASK_GOAL[task.kind].format(title=task.title)
+    goal = (
+        "为用户请求查找本站可核验的正片播放页，说明页面证据与用户要求的对应关系"
+        if task.goal else _TASK_GOAL[task.kind].format(title=task.title)
+    )
     return (
         f"你在一个页面内导航，目标是{goal}。\n"
         f"可用工具（每步只能选一个）：\n"
@@ -1368,7 +1372,7 @@ def _task_view(task: AgentTask, budget: AgentBudget) -> str:
     """user_0：任务上下文（§3.8）。**只有进站前就知道的事实**。"""
     return json.dumps(
         {
-            "task": _TASK_GOAL[task.kind].format(title=task.title),
+            "task": task.goal or _TASK_GOAL[task.kind].format(title=task.title),
             "kind": task.kind,
             "candidate_url": task.url,
             "site_title": task.site_title,

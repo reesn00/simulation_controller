@@ -683,3 +683,19 @@ class TestSampler:
         """模式分布要跟着样本走，否则切片表看不到"这三类没跑"。"""
         b = sample_tasks(10, library=library, skeletons=skeletons, seed=6)
         assert b.report.by_mode == {"single_title": 10}
+
+def test_all_modes_only_pairs_compatible_personas_and_honors_strata(library, skeletons):
+    first = sample_tasks(
+        300, library=library, skeletons=skeletons, seed=0,
+        w1_only=False, strata=("genre",),
+    )
+    second = sample_tasks(
+        300, library=library, skeletons=skeletons, seed=0,
+        w1_only=False, strata=("persona_presence",),
+    )
+    assert first.instances != second.instances
+    assert first.report.by_mode["unknown_title"]
+    assert first.report.by_mode["aggregate"]
+    for instance in first.instances:
+        assert instance.provenance["compatibility"] != "incompatible"
+        assert "output_contract" in instance.provenance

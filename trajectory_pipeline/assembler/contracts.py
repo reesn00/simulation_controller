@@ -1,7 +1,6 @@
 """任务输出契约的**只读**查询（方案 23 R2-3）。
 
-`output_contract` 只存在于任务库 ``taskgen/data/tasks.yaml``，P1 存档里
-没有；P2 要判「终局答复有没有兑现它」，只能按 ``task_id`` 回任务库查。
+`output_contract` 只存在于任务库 ``taskgen/data/tasks.yaml``，新计划把它放进 provenance 并随 P1 落盘。旧档按 task_id 回查。
 
 为什么自己读 YAML 而不是 import ``taskgen``：``assembler`` 的模块图纪律是
 **不向执行端/生成端要对象**（交接面是格式）。任务库是一份静态数据文件，
@@ -20,6 +19,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 import yaml
+
+from trajectory_pipeline.outcomerules import minimum_output_urls
 
 #: 任务库路径。模块内唯一字面量——改布局只动这一处。
 TASKS_PATH = (
@@ -68,19 +69,19 @@ def output_contract(task_id: str) -> Mapping[str, Any] | None:
     return contract if isinstance(contract, Mapping) else None
 
 
-def min_urls_of(task_id: str) -> int | None:
+def min_urls_of(
+    task_id: str, provenance: Mapping[str, Any] | None = None,
+) -> int | None:
     """合同要求答复里至少出现几个网址；没有这条要求 → ``None``。
 
     - 合同缺 ``min_urls`` / 值不是整数 → ``None``（判据不适用）；
     - 值为 0 或负数 → 同样视为不适用（没有要求就没什么可判）。
     """
-    contract = output_contract(task_id)
-    if contract is None:
-        return None
-    value = contract.get("min_urls")
-    if isinstance(value, bool) or not isinstance(value, int):
-        return None
-    return value if value > 0 else None
+    if isinstance(provenance, Mapping) and "output_contract" in provenance:
+        contract = provenance["output_contract"]
+    else:
+        contract = output_contract(task_id)
+    return minimum_output_urls(contract)
 
 
 __all__ = ["TASKS_PATH", "task_entry", "output_contract", "min_urls_of"]

@@ -153,7 +153,7 @@ class Test视图名与渲染侧一致:
             f"payload 键 {payload_keys} 与 VIEW_NAMES {set(VIEW_NAMES)} 漂移"
         )
 
-    def test_to_meta键集是文档那24个(self):
+    def test_to_meta键集(self):
         """AST 读 ``to_meta`` 的返回字面量。**不多不少**——
         多了文档没写，少了文档写空话。"""
         actual = _keys_of(VIEWS_SRC, "to_meta")
@@ -163,6 +163,8 @@ class Test视图名与渲染侧一致:
             "title",
             "source_archive",
             "gate",
+            "delivery_gate",
+            "unpaired_observation_count",
             "rationale_missing",
             "degraded_from",
             "outcome",

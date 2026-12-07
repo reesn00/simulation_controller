@@ -103,14 +103,16 @@
    （滚动加载、换词重搜都可能合法），所以只标不剔。规则与实现见
    :mod:`trajectory_pipeline.assembler.screen`。
 
-10. **首轮 user 附上「任务提供的候选网址」**（2026-12-04）。
-    每个访问点的首步 ``goto`` 的网址是**任务给的**——运行时 agent 从任务
-    视图（``agent_loop._task_view`` 的 ``candidate_url``）拿到它，不是从
-    观察里看到的。P3 的首轮 user 原本只有用户原话，于是窗口档
-    （``observation_view`` 的 ``window``）下这个动作在上下文里找不到出处。
-    现在首轮 user = 用户原话 + 候选网址块（模板在
-    :mod:`assembler.task_context`，与 T 共用一份）。**空 ``user_prompt``
-    仍不发消息**（第 4 条判断不变），没有候选网址时首轮 user 逐字不变。
+10. **候选站点块挂在「搜索之后的那条观察」末尾**（2026-12-07 改）。
+    每个访问点首步 ``goto`` 的网址是运行时从**搜索结果页**上抽出来的候选
+    （``executor/steps/search.py`` 的 ``extract_candidates``），**不是用户
+    给的**——任务只给一句话，网址是搜出来的。旧口径把它挂在首轮 user
+    后面（表头「任务提供的候选网址：」），等于把运行时事实伪装成用户
+    说的话；现在挂在搜索之后那条观察的末尾：出处与它在页面上的位置一致。
+    块里**只列落地页**（``site_outcomes[].landed_url``），没有落地页的
+    访问点不列（模板在 :mod:`assembler.task_context`，与 T 共用一份）。
+    **首轮 user 回到用户原话**（第 4 条判断不变：空 ``user_prompt``
+    仍不发消息）。
 """
 
 from __future__ import annotations
@@ -118,7 +120,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from trajectory_pipeline import toolcatalog
 from trajectory_pipeline.assembler import (
@@ -394,17 +396,41 @@ def _missing_infra(
 
 
 def _candidate_rows(sample: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """任务提供的候选网址 ``[(网址, 标题), …]``——取自 ``site_outcomes``。
+    """候选站点的**落地页** ``[(落地页, 标题), …]``——取自 ``site_outcomes``。
 
-    ``site_outcomes[].url`` 就是每个访问点的候选链接（已剔掉被排除平台的
-    unit），``site_title`` 是它在搜索结果里的标题。模板与去重口径在
-    :mod:`assembler.task_context`——P3 与 T 共用一份，两段投影不互相 import。
+    ``site_outcomes[].landed_url`` 是候选被导航后确认的**真实站点地址**
+    （``url`` 只是搜索页给的候选链接，百度那种 ``/link?url=<密文>`` 是搜索
+    引擎的中转端点，不是站点地址）。``site_title`` 是它在搜索结果里的标题。
+
+    **没有落地页的访问点不列**：导航超时/失败 ⇒ 没有可核验的站点地址 ⇒
+    不编。模板与去重口径在 :mod:`assembler.task_context`——P3 与 T 共用
+    一份，两段投影不互相 import。
     """
     return [
-        (str(s.get("url") or ""), str(s.get("site_title") or ""))
+        (str(s.get("landed_url") or ""), str(s.get("site_title") or ""))
         for s in (sample.get("site_outcomes") or ())
         if isinstance(s, Mapping)
     ]
+
+
+def _search_last_step(
+    steps: Sequence[tuple[int, Mapping[str, Any], Any, Any]],
+    sample: Mapping[str, Any],
+) -> int | None:
+    """搜索单元的**最后一步**的步号——候选站点块挂在它后面。
+
+    判据用现成的 unit 口径（:func:`_unit_of_step`）：落在任何站点区间
+    之外的步就是搜索阶段的步。取**最后**一步：多步搜索时，块跟在搜索
+    做完的那一步后面，而不是每一步都挂一份。
+
+    返回 ``None`` = 这条轨迹没有搜索步 ⇒ 不挂块。
+    """
+    last: int | None = None
+    for step_index, _act, _obs, _rationale in steps:
+        if _unit_of_step(sample, step_index) == "search":
+            last = step_index
+    return last
+
 
 def _visible_steps(
     six: Mapping[str, Any],
@@ -418,9 +444,7 @@ def _visible_steps(
       位置取会在中间缺一条时整体串位。
     - 观察缺位时给 ``None``，渲染侧显式发占位回执（第 8 条）。
 
-    返回 ``(可见步, 多余观察)``——观察比动作多理论上不该发生，
-    真发生时多出来的照实保留：丢掉等于让模型看不到
-    「动作发完了但观察还没回来」。
+    多余观察保留在 P2 供审计，消息视图只投影有对应动作的观察。
     """
     actions = list(six.get("actions") or ())
     observations = list(six.get("observations") or [])
@@ -513,12 +537,14 @@ def to_messages(sample: Mapping[str, Any]) -> list[dict[str, Any]]:
     if user:
         msgs.append({
             "role": "user",
-            "content": task_context.first_user_content(user, _candidate_rows(sample)),
+            "content": task_context.first_user_content(user),
         })
     # 空 user_prompt **不发**空消息——见模块 docstring 第 4 条。
 
-    steps, _screening, extra = _screened_steps(sample)
-    for _, act, obs, rationale in steps:
+    steps, _screening, _extra = _screened_steps(sample)
+    cand_block = task_context.candidate_block(_candidate_rows(sample))
+    search_last = _search_last_step(steps, sample)
+    for step_index, act, obs, rationale in steps:
         msgs.append(
             {
                 "role": "assistant",
@@ -527,9 +553,11 @@ def to_messages(sample: Mapping[str, Any]) -> list[dict[str, Any]]:
         )
         # 缺观察也显式发占位回执，不留没有回音的动作——
         # 见模块 docstring 第 8 条。
-        msgs.append({"role": "user", "content": render_observation(obs or {})})
-    for obs in extra:
-        msgs.append({"role": "user", "content": render_observation(obs)})
+        text = render_observation(obs or {})
+        if cand_block and step_index == search_last:
+            # 候选站点块挂在**搜索之后**那条观察的末尾（判断 10）。
+            text = f"{text}\n\n{cand_block}"
+        msgs.append({"role": "user", "content": text})
 
     # 任务总结收尾（第 7 条）；空轨迹不编总结。
     closing_text = _closing_text(sample, steps)
@@ -618,6 +646,11 @@ def _closing_text(
     """
     if not steps:
         return None
+    provenance = (sample.get("six") or {}).get("provenance") or {}
+    delivery = sample.get("delivery_gate") or {}
+    if "output_contract" in provenance and delivery.get("status") in {"failed", "not_run"}:
+        if provenance.get("task_scope") or (sample.get("outcome") or {}).get("succeeded"):
+            return closing.unverified_delivery_text(delivery.get("status"))
     conclusion = ""
     reflection = sample.get("reflection")
     if isinstance(reflection, Mapping):
@@ -679,12 +712,14 @@ def to_openai_messages(sample: Mapping[str, Any]) -> list[dict[str, Any]]:
     if user:
         msgs.append({
             "role": "user",
-            "content": task_context.first_user_content(user, _candidate_rows(sample)),
+            "content": task_context.first_user_content(user),
         })
 
-    steps, _screening, extra = _screened_steps(sample)
+    steps, _screening, _extra = _screened_steps(sample)
+    cand_block = task_context.candidate_block(_candidate_rows(sample))
+    search_last = _search_last_step(steps, sample)
 
-    for seq, (_, act, obs, rationale) in enumerate(steps):
+    for seq, (step_index, act, obs, rationale) in enumerate(steps):
         # 思考段逐步对齐，按 ``step_index`` 查找（模块 docstring 第 6 条）。
         # 少一步就想清一步——只挂第一步等于把后面的思考全丢掉，而模型
         # 要学的恰恰是「上一步看到什么，才决定这一步做什么」。
@@ -708,19 +743,15 @@ def to_openai_messages(sample: Mapping[str, Any]) -> list[dict[str, Any]]:
             }
         )
         # 缺观察也显式发占位回执，不留悬空 tool_calls（第 8 条）。
+        text = render_observation(obs or {})
+        if cand_block and step_index == search_last:
+            # 候选站点块挂在**搜索之后**那条观察的末尾（判断 10）。
+            text = f"{text}\n\n{cand_block}"
         msgs.append(
             {
                 "role": "tool",
                 "tool_call_id": f"call_{seq}",
-                "content": render_observation(obs or {}),
-            }
-        )
-    for j, obs in enumerate(extra, start=len(steps)):
-        msgs.append(
-            {
-                "role": "tool",
-                "tool_call_id": f"call_{j}",
-                "content": render_observation(obs),
+                "content": text,
             }
         )
 
@@ -794,7 +825,7 @@ def to_meta(sample: Mapping[str, Any]) -> dict[str, Any]:
         for o in observations
         if isinstance(o, Mapping) and "observation_missing" in (o.get("degraded") or ())
     )
-    steps, screening, _ = _screened_steps(sample)
+    steps, screening, extra = _screened_steps(sample)
 
     # 「模型被告知但这条轨迹没用过」的工具名。
     #
@@ -816,6 +847,8 @@ def to_meta(sample: Mapping[str, Any]) -> dict[str, Any]:
         "title": sample.get("title", ""),
         "source_archive": sample.get("source_archive", ""),
         "gate": dict(sample.get("gate") or {}),
+        "unpaired_observation_count": len(extra),
+        "delivery_gate": dict(sample.get("delivery_gate") or {}),
         "rationale_missing": bool(sample.get("rationale_missing", True)),
         # rationale 口径（INC46 分代）：``pre_action`` / ``post_hoc`` / ``""``。
         # **批次筛选必须能看见它**——两代混在一批里，学到的会是

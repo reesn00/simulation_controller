@@ -387,3 +387,32 @@ class TestRunRequiresTitle:
         # dry-run 让它读完计划就停，不必连浏览器
         assert await cmd_run(_ns(plan=str(path), dry_run=True, out=str(tmp_path))) == 0
         assert "没有片名" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mode", ("aggregate", "unknown_title"))
+def test_scoped_plan_preserves_contract_and_search_description(mode):
+    provenance = {"task_scope": mode, "output_contract": {"min_urls": 2}}
+    plan = parse_plan(_plan(_row(
+        retrieval_mode=mode, title=None, search_query="按剧情检索电影",
+        provenance=provenance,
+    )))
+    assert plan.tasks[0].title is None
+    assert plan.tasks[0].provenance == provenance
+
+
+@pytest.mark.parametrize("mode", ("aggregate", "unknown_title"))
+def test_scoped_site_evidence_stays_pending_at_task_level(mode):
+    from trajectory_pipeline.executor.negative_rules import pool_member_keys
+    from trajectory_pipeline.outcomerules import task_conclusion
+
+    archive = {
+        "provenance": {"task_scope": mode, "output_contract": {"min_urls": 1}},
+        "outcomes": [
+            {"url": "https://blocked.test/", "branch": "blocked"},
+            {"url": "https://play.test/", "branch": None},
+        ],
+    }
+    conclusion = task_conclusion(archive)
+    assert conclusion.branch == "unresolved"
+    assert not conclusion.has_conclusion
+    assert pool_member_keys(archive) == set()

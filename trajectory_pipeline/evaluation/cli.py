@@ -752,6 +752,71 @@ def _print(summary: dict[str, Any], rows: list[dict[str, Any]],
                     print(f"      {label[d]} {line_}")
 
 
+def check_p3(root: pathlib.Path, limit: int | None = None) -> dict[str, Any]:
+    """Check the files consumed by training, including incomplete view sets."""
+    from trajectory_pipeline.assembler.builder import samples_dir
+    from trajectory_pipeline.outcomerules import minimum_output_urls, urls_in_text
+    from trajectory_pipeline.projection import projection_problems, tool_declaration_problems
+    from trajectory_pipeline.storage import VIEW_NAMES, views_dir
+    from trajectory_pipeline.storage.read_p3 import read_views
+
+    ids = {path.stem for path in samples_dir(root).glob("*.json")}
+    for name in VIEW_NAMES:
+        ids.update(
+            path.stem.removesuffix(f"_{name}")
+            for path in views_dir(root).glob(f"*_{name}.json")
+        )
+    rows = []
+    for sid in sorted(ids)[:limit]:
+        payloads = read_views(sid, root=root)
+        row = {"sample_id": sid, "delivery_status": None, "problems": []}
+        if payloads is None:
+            row["problems"].append("P3 视图缺失或无法读取")
+        else:
+            plain, openai, meta = (payloads[key] for key in ("messages", "openai", "meta"))
+            if (not isinstance(plain, list) or not isinstance(openai, dict)
+                    or not isinstance(meta, dict) or not isinstance(openai.get("messages"), list)
+                    or not isinstance(openai.get("tools"), list)):
+                row["problems"].append("P3 视图结构无效")
+            else:
+                try:
+                    row["problems"].extend(projection_problems(plain, openai["messages"]))
+                    row["problems"].extend(
+                        tool_declaration_problems(openai["tools"], openai["messages"])
+                    )
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    row["problems"].append("P3 消息或工具声明结构无效")
+                if meta.get("sample_id") != sid:
+                    row["problems"].append("P3 元数据 sample_id 与文件名不一致")
+                gate = meta.get("delivery_gate")
+                if isinstance(gate, dict):
+                    row["delivery_status"] = gate.get("status")
+                provenance = meta.get("provenance")
+                minimum = minimum_output_urls(
+                    provenance.get("output_contract") if isinstance(provenance, dict) else None
+                )
+                if row["delivery_status"] == "passed" and minimum:
+                    last = openai["messages"][-1] if openai["messages"] else None
+                    answer = (
+                        str(last.get("content") or "")
+                        if isinstance(last, dict) and last.get("role") == "assistant"
+                        and not last.get("tool_calls") else ""
+                    )
+                    if len(urls_in_text(answer)) < minimum:
+                        row["problems"].append(f"P3 收尾未交付合同要求的 {minimum} 个网址")
+                count = meta.get("unpaired_observation_count")
+                if count:
+                    row["problems"].append(f"P2 有 {count} 条未配对观察")
+        rows.append(row)
+    return {
+        "checked": len(rows),
+        "invalid": sum(bool(row["problems"]) for row in rows),
+        "delivery": dict(collections.Counter(row["delivery_status"] or "unknown" for row in rows)),
+        "rubric_dimensions_evaluated": [],
+        "samples": rows,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     # Windows 控制台默认 GBK，编不出 ``⚠`` / ``—`` / ``→`` 这些符号——
     # 实测直接 ``UnicodeEncodeError`` 崩在第一行分数上，**报表一个字都看不到**。
@@ -770,6 +835,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dimension", default="d2,d4,d5,d6",
                     help="逗号分隔，默认全跑。可选 " + ",".join(SCORERS))
     ap.add_argument("--limit", type=int, default=None, help="只跑前 N 份存档")
+    ap.add_argument("--check-p3", action="store_true", help="检查磁盘上的 P3 交付视图")
     ap.add_argument("--per-sample", action="store_true", help="逐条列出")
     ap.add_argument("--only-undetermined", action="store_true",
                     help="只列不可判定或有扣分的样本")
@@ -802,6 +868,19 @@ def main(argv: list[str] | None = None) -> int:
     if not root.is_dir():
         print(f"{root} 不是目录", file=sys.stderr)
         return 2
+
+    if args.check_p3:
+        report = check_p3(root, args.limit)
+        print(f"P3 检查 {report['checked']} 条，异常 {report['invalid']} 条")
+        print(f"终局验收分布 {report['delivery']}，本次未运行 rubric 评分")
+        for row in report["samples"]:
+            if row["problems"]:
+                print(row["sample_id"], " / ".join(row["problems"]))
+        if args.json_out:
+            path = pathlib.Path(args.json_out)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
+        return 2 if not report["checked"] else int(bool(report["invalid"]))
 
     if args.no_llm and args.include_llm_judge:
         print("--no-llm 与 --include-llm-judge 互斥：前者要求不出 LLM 分，"

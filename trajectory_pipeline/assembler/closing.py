@@ -319,6 +319,12 @@ def closing_for_run(
 _URL_RE = re.compile(r"https?://[^\s，。；、）)」』\"']+", re.IGNORECASE)
 
 
+def unverified_delivery_text(status: str) -> str:
+    if status == "failed":
+        return "我未能交付符合要求的结果。"
+    return "我还没能确认有符合要求的结果。"
+
+
 def count_urls(text: str) -> int:
     """收尾答复里有几个**可交付的网址**（``http(s)://``）。
 

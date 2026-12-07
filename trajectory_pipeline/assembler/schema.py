@@ -520,7 +520,7 @@ class OutcomeRef:
     #:   「你说到了哪里」——同样不可判定，但不是缺件；
     #: - 键在且有内容 ⇒ 这才是可验收的「模型的最终回复」。
     #:
-    #: ⚠️ 终局验收（:func:`_apply_output_contract`）只认第三种。此前它读的是
+    #: ⚠️ 终局验收（:func:`apply_output_contract`）只认第三种。此前它读的是
     #: 代码合成的收尾文本 ⇒ 只要 ``play_page_url`` 有值就必然含 URL ⇒
     #: 对成功样本**恒过**，验的是渲染器不是模型（审查 13 号 P1-1）。
     report: Mapping[str, Any] | None = None
@@ -585,8 +585,8 @@ class SiteOutcomeView:
     #: 候选链接的**标题**（P1 ``candidates[]`` 里按网址配到的 ``text``）。
     #:
     #: 运行时任务视图（``agent_loop._task_view``）给 agent 的 ``site_title``
-    #: 就是它——P3 / T 的首轮 user 要把「任务提供的候选网址」列出来，
-    #: 光给一串跳转网址模型对不上它刚在搜索页正文里看到的是哪一条。
+    #: 就是它——P3 / T 的**搜索之后那条观察**要挂「本次搜索抽到的候选站点」
+    #: 块，光给一串落地地址模型对不上它刚在搜索页正文里看到的是哪一条。
     #: 配不到 ⇒ 空串（老存档 / 候选不在 ``candidates[]`` 里），**不猜**。
     site_title: str = ""
     #: 这个访问点占**全局步号**的起点（含）。
@@ -731,6 +731,7 @@ class Sample:
     #: 默认 ``not_run`` 而非 ``passed``——**「没跑」不是「通过」**。
     #: 这个模块级的实例是 frozen 的，可安全作默认值。
     gate: GateMark = GateMark("not_run", ("闸门未运行",))
+    delivery_gate: GateMark = GateMark("not_run", ("终局验收未运行",))
 
     #: **轨迹级结论**（2026-10-30 · 方案 23 裁定 ②：看最后一个结论）。
     #:
@@ -916,6 +917,7 @@ class Sample:
                 "rationales": [r.to_json() for r in self.rationales],
             },
             "gate": self.gate.to_json(),
+            "delivery_gate": self.delivery_gate.to_json(),
             "rationale_missing": self.rationale_missing,
             "rationale_era": self.rationale_era,
             "reflection": dict(self.reflection) if self.reflection else None,
@@ -1239,12 +1241,13 @@ def _last_reflection_of(units: Sequence[_Unit]) -> Mapping[str, Any] | None:
     return closing.last_written_reflection([u.body for u in units])
 
 
-def _apply_output_contract(
+def apply_output_contract(
     gate: GateMark,
     *,
     task_id: str,
     outcome: OutcomeRef | None,
     has_visible_action: bool,
+    provenance: Mapping[str, Any] | None = None,
 ) -> GateMark:
     """终局验收读**模型自己的最终自报**（P1-1，2026-11-25 修正）。
 
@@ -1285,7 +1288,7 @@ def _apply_output_contract(
         return gate
     if gate.status != "passed":
         return gate
-    min_urls = contracts.min_urls_of(task_id)
+    min_urls = contracts.min_urls_of(task_id, provenance)
     if min_urls is None:
         return gate
     if outcome.report is None:
@@ -1308,6 +1311,25 @@ def _apply_output_contract(
     )
 
 
+def evaluate_delivery(
+    archive: Mapping[str, Any],
+    outcome: OutcomeRef | None,
+    *,
+    has_visible_action: bool,
+) -> GateMark:
+    if outcome is None or outcome.branch in {"unresolved", "trailer_suspect", "player_unverified"}:
+        return GateMark("not_run", ("缺少已验证的终局结论",))
+    if outcome.branch is not None:
+        return GateMark("failed", (f"末条站点结论为 {outcome.branch}",))
+    return apply_output_contract(
+        GateMark("passed", ()),
+        task_id=str(archive.get("task_id") or ""),
+        outcome=outcome,
+        has_visible_action=has_visible_action,
+        provenance=archive.get("provenance"),
+    )
+
+
 def count_report_urls(report: Mapping[str, Any]) -> int:
     """模型终局自报里**它自己交出来的**网址条数。
 
@@ -1324,17 +1346,7 @@ def count_report_urls(report: Mapping[str, Any]) -> int:
     所以只在 ``reached is True`` 时才退到 ``why``——放弃形态数它会让
     「列了一堆没找到的站」看起来像兑现了输出契约。
     """
-    urls: set[str] = set()
-    selected = report.get("selected")
-    if isinstance(selected, Sequence) and not isinstance(selected, (str, bytes)):
-        for row in selected:
-            if isinstance(row, Mapping):
-                url = str(row.get("url") or "").strip()
-                if url:
-                    urls.add(url)
-    if not urls and report.get("reached") is True:
-        return closing.count_urls(str(report.get("why") or ""))
-    return len(urls)
+    return len(outcomerules.reported_urls(report))
 
 
 def _run_sample(
@@ -1384,11 +1396,16 @@ def _run_sample(
     # 终局验收读**模型自报**（P1-1）：此前读的是代码合成的收尾文本 ⇒ 只要
     # ``play_page_url`` 有值就必然含 URL ⇒ 对成功样本恒过（审计 G4：44/49
     # 违约而 gate 仍 passed）。现在读 ``outcome.report``，读不到判 not_run。
-    gate = _apply_output_contract(
+    delivery_gate = evaluate_delivery(
+        archive, outcome,
+        has_visible_action=any(a.origin != "infrastructure" for a in actions_),
+    )
+    gate = apply_output_contract(
         gate,
         task_id=task_id,
         outcome=outcome,
         has_visible_action=any(a.origin != "infrastructure" for a in actions_),
+        provenance=archive.get("provenance"),
     )
     return Sample(
         sample_id=sample_id(task_id, run_id_of(source_name)),
@@ -1402,6 +1419,7 @@ def _run_sample(
         observations=tuple(observations),
         rationales=rationales,
         gate=gate,
+        delivery_gate=delivery_gate,
         outcome=outcome,
         reflection=reflection,
         rationale_missing=not written,

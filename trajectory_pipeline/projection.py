@@ -81,6 +81,10 @@ def projection_problems(
         and ACTION_PREFIX in str(m.get("content") or "")
     ]
     fc_actions = [i for i, m in enumerate(fc) if m.get("tool_calls")]
+    paired = {i + 1 for i in fc_actions}
+    for i, message in enumerate(fc):
+        if message.get("role") == "tool" and i not in paired:
+            problems.append(f"第 {i} 条消息的 tool_call_id 没有对应调用")
     if len(plain_actions) != len(fc_actions):
         problems.append(
             f"动作数不一致：messages={len(plain_actions)} openai={len(fc_actions)}"
@@ -120,7 +124,9 @@ def projection_problems(
         )
         if (pobs is None) != (fobs is None):
             problems.append(f"第 {seq} 步观察一侧缺失")
-        elif pobs is not None and fobs is not None:
+        elif pobs is None:
+            problems.append(f"第 {seq} 步缺少观察")
+        else:
             if str(pobs.get("content") or "") != str(fobs.get("content") or ""):
                 problems.append(f"第 {seq} 步观察文本不一致")
             if fobs.get("tool_call_id") != f"call_{seq}":

@@ -157,6 +157,7 @@ from trajectory_pipeline.executor.steps import search as search_step
 from trajectory_pipeline.executor.steps.visit import visit_site
 from trajectory_pipeline.assembler import (
     builder,
+    contracts,
     failclosed,
     observation_view,
     pool,
@@ -894,6 +895,7 @@ async def _run_manual(args: argparse.Namespace) -> int:
                     rec = await orch.run(
                         args.task_id, title,
                         user_prompt=str(getattr(args, "user_prompt", "") or ""),
+                        provenance={"output_contract": dict(contracts.output_contract(args.task_id) or {})},
                     )
                 except DriverSessionError as exc:
                     # ⚠️ **执行层故障**（2026-11-11，all80 事故 P0-1）：
@@ -988,7 +990,14 @@ async def _run_plan(args: argparse.Namespace) -> int:
     # （见 _run_manual 的注释）：顶替成 task_id 会产出一整批自洽而
     # 全错的素材，且不报任何错。这里把坏条目全列出来而不是第一个就退——
     # 一份坏计划通常不止一条坏，逐条报清楚比反复试省事。
-    untitled = [t.task_id for t in tasks if not (t.title or "").strip()]
+    if any(t.retrieval_mode != "single_title" for t in tasks) and (
+        getattr(args, "discovery_path", "direct") != "direct"
+    ):
+        print("[FAIL] 聚合和未知片名任务需要 agent 执行器及 direct 发现路径")
+        return 2
+    scoped_tasks = any(t.retrieval_mode != "single_title" for t in tasks)
+    untitled = [t.task_id for t in tasks
+                if t.retrieval_mode == "single_title" and not (t.title or "").strip()]
     if untitled:
         print(f"[FAIL] 计划里有 {len(untitled)} 条没有片名："
               f"{', '.join(untitled)}。"
@@ -1024,6 +1033,9 @@ async def _run_plan(args: argparse.Namespace) -> int:
     )
     if not mode:
         print(banner)
+        return 2
+    if scoped_tasks and mode != AGENT:
+        print("[FAIL] 聚合和未知片名任务需要 --executor-mode agent")
         return 2
     cfg = RunConfig(
         engine=args.engine,
@@ -1075,7 +1087,7 @@ async def _run_plan(args: argparse.Namespace) -> int:
         failed: list[tuple[str, str]] = []
         for n, task in enumerate(tasks, 1):
             # 上面的检查已保证 title 非空，这里直接取
-            title = task.title
+            title = task.title or ""
             # 每 task 一个：判断点 ① 要目标片名（构造注入，见 _make_perceptor）
             # camofox 面一个 Run 一次 launch（_driver_for_run）。
             #
@@ -1115,7 +1127,10 @@ async def _run_plan(args: argparse.Namespace) -> int:
                         task.task_id, title,
                         search_query=task.search_query,
                         user_prompt=task.prompt_text,
-                        provenance=dict(task.provenance),
+                        provenance={
+                            "output_contract": dict(contracts.output_contract(task.task_id) or {}),
+                            **task.provenance,
+                        },
                     )
                 except DriverSessionError as exc:
                     # ⚠️ **执行层故障**（2026-11-11，all80 事故 P0-1）：
@@ -1282,6 +1297,10 @@ def _print_batch_footer(records, failed=None) -> None:
     """
     total = len(records)
     ok = sum(1 for r in records if r.succeeded)
+    scoped_pending = {
+        id(r) for r in records
+        if getattr(r, "provenance", {}).get("task_scope") in {"aggregate", "unknown_title"}
+    }
     # 站点级成功数**另开一列**（13 号 §P0-3）：任务级与站点级是两个口径，
     # 混成一个数会让「先成功过、最后失败」的轨迹按成功记。
     site_ok = sum(r.site_success_count for r in records)
@@ -1292,7 +1311,9 @@ def _print_batch_footer(records, failed=None) -> None:
     failed = list(failed or [])
     print(f"\n共 {total} 个 task，成功 {ok}")
     if total:
-        print(f"  口径：**任务级 = 末条结论**（裁定 ②，与 P2 任务标签同源）")
+        print("  口径：单片名按站点结论和终局合同验收")
+        if scoped_pending:
+            print(f"  聚合和未知片名待复核：{len(scoped_pending)} 条")
         print(f"  站点级另计：{site_ok}/{site_total} 个站点结论成功"
               "（**别拿它当任务成功率**：一条轨迹可能中途成功、最后失败）")
     if failed:
@@ -1334,7 +1355,7 @@ def _print_batch_footer(records, failed=None) -> None:
         # 被拦截的**必须排除在切片之外**。它们一次搜索都没搜成，
         # 0 成功率会被读成「这个 persona 组合表现差」，而真相是
         # 「这三条压根没跑」——切片表的说服力会被这种行毁掉。
-        runnable = [r for r in records if not r.search_blocked]
+        runnable = [r for r in records if not r.search_blocked and id(r) not in scoped_pending]
         if blocked:
             print(f"以下切片只含**实际跑过**的 {len(runnable)} 个 task"
                   f"（{len(blocked)} 个被拦截的已排除）")
@@ -1343,7 +1364,7 @@ def _print_batch_footer(records, failed=None) -> None:
             pid = str(r.provenance.get("persona_id") or "(无 provenance)")
             by_persona.setdefault(pid, []).append(1 if r.succeeded else 0)
         if len(by_persona) > 1:
-            print("按 persona 切片（成功/总数，**任务级：末条结论**）"
+            print("按 persona 切片（成功/已纳入验收）"
                   "——注意小样本别下结论：")
             for pid, vals in sorted(by_persona.items()):
                 print(f"  {pid:<32} {sum(vals)}/{len(vals)}")
@@ -2719,7 +2740,8 @@ def cmd_gen(args: argparse.Namespace) -> int:
     skeletons = load_skeletons(args.tasks)
     batch = sample_tasks(
         args.n, library=library, skeletons=skeletons,
-        seed=args.seed, strata=tuple(args.strata), w1_only=not args.all_modes,
+        seed=args.seed, strata=tuple(args.strata or ("genre", "popularity", "persona_presence")),
+        w1_only=not args.all_modes,
     )
 
     print(f"画像库 {library.source}（{len(library)} 条, digest={library.digest()}）")
@@ -5351,10 +5373,9 @@ def build_parser() -> argparse.ArgumentParser:
     gen.add_argument("--tasks", default=str(
         Path(__file__).resolve().parents[1] / "taskgen" / "data" / "tasks.yaml"))
     gen.add_argument("--strata", action="append",
-                     default=["genre", "popularity", "persona_presence"],
-                     help="分层维度，可重复")
+                     help="分层维度，可重复。默认 genre、popularity、persona_presence")
     gen.add_argument("--all-modes", action="store_true",
-                     help="连 W1 跑不了的骨架一起采（需自行确认判分标准匹配）")
+                     help="也采聚合和未知片名骨架（任务交付待复核）")
     gen.add_argument("--show", type=int, default=5, help="打印前 N 条样例")
     gen.add_argument("--out", default=None, help="计划落盘路径（JSON）")
     gen.set_defaults(func=cmd_gen)

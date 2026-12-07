@@ -603,3 +603,32 @@ class Test站点级评估:
         assert summary["samples"] == 2
         assert summary["units"] == 2
         assert {r["unit_kind"] for r in rows} == {"sample"}
+
+
+def test_p3_audit_checks_persisted_messages_and_delivery(tmp_path):
+    from trajectory_pipeline.storage import views_dir
+    from trajectory_pipeline.storage.write_p3 import write_views
+
+    payloads = {
+        "messages": [{"role": "assistant", "content": "https://example.test/a"}],
+        "openai": {
+            "tools": [],
+            "messages": [
+                {"role": "tool", "tool_call_id": "call_1", "content": "orphan"},
+                {"role": "assistant", "content": "https://example.test/a"},
+            ],
+        },
+        "meta": {
+            "sample_id": "sample",
+            "delivery_gate": {"status": "passed"},
+            "provenance": {"output_contract": {"min_urls": 2}},
+        },
+    }
+    write_views(payloads, "sample", root=tmp_path)
+    report = ecli.check_p3(tmp_path)
+    assert report["checked"] == report["invalid"] == 1
+    problems = report["samples"][0]["problems"]
+    assert any("call_id" in problem for problem in problems)
+    assert any("2 个网址" in problem for problem in problems)
+    (views_dir(tmp_path) / "sample_meta.json").unlink()
+    assert ecli.check_p3(tmp_path)["invalid"] == 1

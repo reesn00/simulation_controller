@@ -187,7 +187,14 @@ def parse_plan(data: object, *, source: str = "<memory>",
         query = str(row.get("search_query") or "").strip()
         rewritten = bool(row.get("rewritten", True))
 
-        if mode != W1_RUNNABLE_MODE:
+        provenance = dict(row.get("provenance") or {})
+        supported_scope = (
+            mode in {"aggregate", "unknown_title"}
+            and provenance.get("task_scope") == mode
+            and isinstance(provenance.get("output_contract"), Mapping)
+            and bool(str(row.get("prompt_text") or "").strip())
+        )
+        if mode != W1_RUNNABLE_MODE and not supported_scope:
             skips.append(PlanSkip(
                 index, task_id, "mode_not_runnable",
                 f"检索模式 {mode!r}，W1 判据是单站可播放页（--all-modes 产的"
@@ -217,7 +224,7 @@ def parse_plan(data: object, *, source: str = "<memory>",
             prompt_text=str(row.get("prompt_text") or ""),
             retrieval_mode=mode,
             rewritten=rewritten,
-            provenance=dict(row.get("provenance") or {}),
+            provenance=provenance,
         ))
 
     report = data.get("report")

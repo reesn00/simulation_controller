@@ -48,6 +48,8 @@
 
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -389,6 +391,15 @@ def task_conclusion(
     用 **URL 配对**给出——与本模块的配对口径同一份。
     """
     outcomes = list(archive.get("outcomes") or [])
+    provenance = archive.get("provenance")
+    if isinstance(provenance, Mapping) and provenance.get("task_scope") in {"aggregate", "unknown_title"}:
+        return TaskConclusion(
+            branch=UNRESOLVED,
+            outcome=None,
+            index=-1,
+            total=len(outcomes),
+            reason="站点证据已保留，跨站交付条件待复核",
+        )
     dropped = {int(i) for i in exclude}
     if not outcomes:
         return TaskConclusion(
@@ -425,3 +436,31 @@ def task_conclusion(
         reason=reason,
         excluded=len(dropped),
     )
+
+
+_OUTPUT_URL = re.compile(r"https?://[^\s，。；、）)」』\"']+", re.IGNORECASE)
+
+
+def minimum_output_urls(contract: Any) -> int | None:
+    if not isinstance(contract, Mapping):
+        return None
+    value = contract.get("min_urls")
+    return value if type(value) is int and value > 0 else None
+
+
+def reported_urls(report: Mapping[str, Any]) -> set[str]:
+    rows = report.get("selected")
+    urls: set[str] = set()
+    if isinstance(rows, (list, tuple)):
+        for row in rows:
+            if isinstance(row, Mapping):
+                url = str(row.get("url") or "").strip()
+                if _OUTPUT_URL.fullmatch(url):
+                    urls.add(url)
+    if not urls and report.get("reached") is True:
+        urls.update(urls_in_text(str(report.get("why") or "")))
+    return urls
+
+
+def urls_in_text(text: str) -> set[str]:
+    return set(_OUTPUT_URL.findall(text))

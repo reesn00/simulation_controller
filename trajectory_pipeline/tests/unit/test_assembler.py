@@ -1133,3 +1133,21 @@ class Test基础设施步的rationale豁免:
             [self._r(0, "skipped")], action_tools=("new_tab",)
         )
         assert gate.status == "not_run"
+
+
+def test_frozen_contract_drives_both_delivery_gates(tmp_path):
+    from trajectory_pipeline.assembler import task_view
+
+    url = "https://a.test/play"
+    arc = _arc(
+        task_id="T001",
+        visits=[dict(_visit(url), steps=[_step("goto", _written("打开播放页"))])],
+        outcomes=[dict(
+            _outcome(url, None), play_page_url=url,
+            report={"reached": True, "why": url},
+        )],
+    )
+    arc["provenance"] = {"output_contract": {"min_urls": 2}}
+    sample = schema.split_archive(_write(tmp_path, arc))[0]
+    assert sample.delivery_gate.status == "failed"
+    assert task_view.to_task_meta(arc)["delivery_gate"] == sample.delivery_gate.to_json()

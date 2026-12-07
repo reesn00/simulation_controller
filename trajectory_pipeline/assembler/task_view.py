@@ -236,12 +236,19 @@ def _flatten_units(archive: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _candidate_rows(archive: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """任务提供的候选网址 ``[(网址, 标题), …]``——从 P1 的 ``visits`` 取。
+    """候选站点的**落地页** ``[(落地页, 标题), …]``——从 P1 的 ``visits`` 取。
 
-    与 P2 的 ``site_outcomes[].url`` **同一份事实**：访问点按顺序枚举、
-    被排除平台的 unit 整条不列（与 :func:`_flatten_units` 同一个剔除判据）。
-    标题按网址从 ``candidates[].text`` 配，配不到就是空串。模板与去重口径
-    在 :mod:`assembler.task_context`——P3 与 T 共用一份，两段不互相 import。
+    与 P2 的 ``site_outcomes[].landed_url`` **同一份事实**：访问点按顺序
+    枚举、被排除平台的 unit 整条不列（与 :func:`_flatten_units` 同一个剔除
+    判据）。
+
+    **只列有落地页的访问点**：``landed_url`` 是候选被导航后确认的真实
+    站点地址；``visits[].url`` 只是搜索页给的候选链接，百度那种
+    ``/link?url=<密文>`` 是搜索引擎的中转端点（解不开），列出来只是一串
+    没有意义的跳转链。导航超时的访问点没有落地页 ⇒ 不列。
+
+    标题按**候选网址**从 ``candidates[].text`` 配（配不到就是空串）——落地
+    页与候选网址不同源，标题按落地页配会全部配空。
     """
     blocked = _excluded_unit_map(archive)
     titles: dict[str, str] = {}
@@ -255,9 +262,23 @@ def _candidate_rows(archive: Mapping[str, Any]) -> list[tuple[str, str]]:
     for i, visit in enumerate(archive.get("visits") or (), 1):
         if f"site-{i}" in blocked:
             continue
-        url = str(visit.get("url") or "")
-        rows.append((url, titles.get(url, "")))
+        landed = str(visit.get("landed_url") or "")
+        cand_url = str(visit.get("url") or "")
+        rows.append((landed, titles.get(cand_url, "")))
     return rows
+
+
+def _search_last_step(steps: Sequence[_TaskStep]) -> int | None:
+    """搜索单元的**最后一步**的步号——候选站点块挂在它后面。
+
+    取**最后**一步：多步搜索时，块跟在搜索做完的那一步后面，而不是每
+    一步都挂一份。返回 ``None`` = 这条 run 没有搜索步 ⇒ 不挂块。
+    """
+    last: int | None = None
+    for step in steps:
+        if step.unit == "search":
+            last = step.step_index
+    return last
 
 
 # ── 观察渲染（P1 取证态 → 训练态文本） ──────────────────────────────
@@ -452,6 +473,9 @@ class _TaskStep:
     action: Mapping[str, Any]
     observation: str
     rationale: Any
+    #: 这一步属于哪个 unit（``search`` / ``site-N``）——候选站点块挂在
+    #: 搜索那一步后面，判据用它。
+    unit: str = ""
 
 
 def _screened_task_steps(
@@ -515,6 +539,7 @@ def _screened_task_steps(
                 action=action,
                 observation=text,
                 rationale=rationales_by_index.get(i),
+                unit=unit["unit"],
             )
 
     result = screen.screen(staged)
@@ -710,6 +735,13 @@ def _closing_text(archive: Mapping[str, Any]) -> str | None:
     conclusion = outcomerules.task_conclusion(
         archive, exclude=excluded.excluded_outcome_indices(archive)
     )
+    provenance = archive.get("provenance") or {}
+    if "output_contract" in provenance and (provenance.get("task_scope") or conclusion.is_success):
+        delivery = schema.evaluate_delivery(
+            archive, schema._outcome_ref(conclusion.outcome), has_visible_action=True
+        )
+        if delivery.status != "passed":
+            return closing.unverified_delivery_text(delivery.status)
     decisive = (
         conclusion.outcome
         if isinstance(conclusion.outcome, Mapping)
@@ -767,18 +799,24 @@ def to_task_messages(
     if user:
         msgs.append({
             "role": "user",
-            "content": task_context.first_user_content(user, _candidate_rows(archive)),
+            "content": task_context.first_user_content(user),
         })
     # 空 user_prompt 不发空消息（同 P3 第 4 条判断）。
 
     steps, _screening = _screened_task_steps(archive, refined=refined, mode=mode)
+    cand_block = task_context.candidate_block(_candidate_rows(archive))
+    search_last = _search_last_step(steps)
     for step in steps:
         msgs.append({
             "role": "assistant",
             "content": _rationale_text(step.rationale) + _action_line(step.action),
         })
         # 缺观察也显式发占位回执，不留没有回音的动作（同 P3 第 8 条）。
-        msgs.append({"role": "user", "content": step.observation})
+        text = step.observation
+        if cand_block and step.step_index == search_last:
+            # 候选站点块挂在**搜索之后**那条观察的末尾。
+            text = f"{text}\n\n{cand_block}"
+        msgs.append({"role": "user", "content": text})
 
     closing_text = _closing_text(archive)
     if closing_text is not None and steps:
@@ -827,10 +865,12 @@ def to_task_openai_messages(
     if user:
         out.append({
             "role": "user",
-            "content": task_context.first_user_content(user, _candidate_rows(archive)),
+            "content": task_context.first_user_content(user),
         })
 
     steps, _screening = _screened_task_steps(archive, refined=refined, mode=mode)
+    cand_block = task_context.candidate_block(_candidate_rows(archive))
+    search_last = _search_last_step(steps)
     for seq, step in enumerate(steps):
         text = _rationale_text(step.rationale).strip() or None
         out.append({
@@ -847,10 +887,14 @@ def to_task_openai_messages(
             }],
         })
         # 缺观察也显式发占位回执（同 P3 第 8 条）。
+        text = step.observation
+        if cand_block and step.step_index == search_last:
+            # 候选站点块挂在**搜索之后**那条观察的末尾。
+            text = f"{text}\n\n{cand_block}"
         out.append({
             "role": "tool",
             "tool_call_id": f"call_{seq}",
-            "content": step.observation,
+            "content": text,
         })
 
     closing_text = _closing_text(archive)
@@ -1157,14 +1201,19 @@ def to_task_meta(
     if not conclusion.has_conclusion:
         # 一个站点结论都没有（被反爬拦 / 搜索失败 / 全是路由记账）
         # ——判不出来，不算通过。
-        task_gate_status = "not_run"
         overall_branch = outcomerules.UNRESOLVED
     elif conclusion.branch is None:
-        task_gate_status = "passed"
         overall_branch = "success"
     else:
-        task_gate_status = "failed"
         overall_branch = str(conclusion.branch)
+
+    contract_gate = schema.evaluate_delivery(
+        archive, schema._outcome_ref(conclusion.outcome),
+        has_visible_action=any(
+            action.get("origin") != "infrastructure"
+            for action in all_actions
+        ),
+    )
 
     blocked = _excluded_unit_map(archive)
     # 从**剔后**的 unit_outcomes 出账：``site-i`` 保留原始编号，
@@ -1245,10 +1294,11 @@ def to_task_meta(
         ],
         "unit_outcomes": unit_outcomes,
         "ledger_summary": ledger,
-        "task_gate": {"status": task_gate_status, "reasons": []},
+        "task_gate": contract_gate.to_json(),
+        "delivery_gate": contract_gate.to_json(),
         "gate_breakdown": gate_breakdown,
         # 可用性 / 结论
-        "gate": {"status": task_gate_status, "reasons": []},
+        "gate": contract_gate.to_json(),
         "rationale_missing": rationale_missing,
         # 整条任务缺件 = 各 unit 缺件的并集（与 P2 词表同款；方案 23 R2-4）
         "degraded_from": _task_degraded_from(archive),

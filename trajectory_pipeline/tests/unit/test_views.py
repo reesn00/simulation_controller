@@ -391,15 +391,15 @@ class Test点击目标:
 
 class Test用户轮次:
     def test_有user_prompt才发user消息(self):
-        """首轮 user = 用户原话 + 「任务提供的候选网址」块（判断 10）。
+        """首轮 user = 用户原话（判断 10）。
 
-        夹具自带一条 ``site_outcomes``，所以这里断言的是**前缀**；块本身的
-        口径在 ``test_task_context.py``，没有候选网址时首轮 user 就是原话。
+        候选站点块**不在首轮 user** 里——网址是搜出来的，不是用户给的；
+        它挂在搜索之后那条观察末尾（口径见 ``test_task_context.py``）。
         """
         msgs = views.to_openai_messages(_sample())
         assert msgs[1]["role"] == "user"
         assert msgs[1]["content"].startswith("有没有能看正片的")
-        assert "任务提供的候选网址：" in msgs[1]["content"]
+        assert "候选网址" not in msgs[1]["content"]
 
     def test_空user_prompt不发空消息(self):
         """发一条 ``content: ""`` 的 user 消息会教模型
@@ -1003,3 +1003,11 @@ class Test去空状态前缀:
             m for m in views.to_openai_messages(s) if m["role"] == "assistant"
         )
         assert sentence in assistant["content"]
+
+
+def test_unpaired_observation_survives_in_p2_but_has_no_p3_tool_reply():
+    sample = _sample(six={"observations": [_obs(), _obs("https://orphan.test")]})
+    messages = views.to_openai_messages(sample)
+    assert [m["tool_call_id"] for m in messages if m["role"] == "tool"] == ["call_0"]
+    assert views.to_meta(sample)["unpaired_observation_count"] == 1
+    assert len(sample["six"]["observations"]) == 2

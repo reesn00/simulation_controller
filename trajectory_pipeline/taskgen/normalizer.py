@@ -211,6 +211,10 @@ def build_instance(
         "rewritten": res.accepted,
     }
     provenance.update(provenance_extra or {})
+    provenance["output_contract"] = dict(skeleton.output_contract)
+    if skeleton.retrieval_mode != "single_title":
+        search_query = skeleton.initial_request
+        provenance["task_scope"] = skeleton.retrieval_mode
     return TaskInstance(
         task_id=skeleton.task_id,
         persona_id=persona.persona_id,

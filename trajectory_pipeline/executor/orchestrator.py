@@ -53,6 +53,7 @@ from trajectory_pipeline.executor.steps import visit as visit_step
 from trajectory_pipeline.executor.steps.aggregator import IntermediateResult
 from trajectory_pipeline.executor.steps.search import Candidate
 from trajectory_pipeline import toolcatalog
+from trajectory_pipeline.outcomerules import minimum_output_urls, reported_urls
 from trajectory_pipeline.perception import questions
 from trajectory_pipeline.common.elements import element_json
 from trajectory_pipeline.common.field_limits import (
@@ -571,8 +572,15 @@ class RunRecord:
         站点级读数**仍在** :meth:`site_success_count` / ``ledger.summary()``
         ——两个口径分开，谁也不冒充谁。
         """
+        if self.provenance.get("task_scope") in {"aggregate", "unknown_title"}:
+            return False
         last = self.lead_outcome
-        return last is not None and last.branch is None
+        if last is None or last.branch is not None:
+            return False
+        minimum = minimum_output_urls(self.provenance.get("output_contract"))
+        return minimum is None or (
+            last.report is not None and len(reported_urls(last.report)) >= minimum
+        )
 
     @property
     def lead_outcome(self) -> SiteOutcome | None:
@@ -1272,7 +1280,13 @@ class Orchestrator:
                 上游配额打满）。见方法开头：它**不**折算进 warnings，
                 而是原样抛给批次层记失败清单。
         """
-        if not (title or "").strip():
+        task_scope = (provenance or {}).get("task_scope")
+        if task_scope in {"aggregate", "unknown_title"}:
+            if self._mode != AGENT or self._cfg.discovery_path != "direct":
+                raise ValueError("聚合和未知片名任务需要 agent 执行器及 direct 发现路径")
+            if not search_query or not user_prompt:
+                raise ValueError("聚合和未知片名任务需要检索式和原始请求")
+        elif not (title or "").strip():
             raise ValueError(
                 f"task {task_id!r} 没有片名。片名是判断点 ① 的唯一判据来源，"
                 f"拿 task_id 顶替会产出一整批自洽而全错的素材且不报错——"
@@ -1598,13 +1612,13 @@ class Orchestrator:
         _stamp_llm_calls(record.llm_calls)
 
         # ── 环节 ①.6：站点首页核（仅 direct）／中间页遍历（B/C）────
-        if self._cfg.discovery_path == "direct":
+        if self._cfg.discovery_path == "direct" and task_scope not in {"aggregate", "unknown_title"}:
             # 位置在分类之后而不是里面：分类的各类分发路径都要过这道
             # 核（见 _drop_site_homepages 的位置说明）。
             _drop_site_homepages(record, ledger)
             log.info("[%s] direct 首页核完成：%d 个候选进入环节②",
                      task_id, len(record.candidates))
-        elif record.candidates:
+        elif self._cfg.discovery_path != "direct" and record.candidates:
             # B/C：**首页不丢**——聚合站入口 / 文章外链给出来的候选
             # 很多是站点首页，那是站内搜索（环节②）的入口而不是
             # 「找错站」。中间页访问链在这里产出最终候选。
@@ -1641,7 +1655,8 @@ class Orchestrator:
         skipped_urls: list[str] = []
         for candidate in record.candidates:
             if (
-                self._cfg.stop_after_success
+                task_scope not in {"aggregate", "unknown_title"}
+                and self._cfg.stop_after_success
                 and successes >= self._cfg.stop_after_success
             ):
                 break
@@ -2140,6 +2155,7 @@ class Orchestrator:
                     self._agent,
                     max_chars=self._cfg.max_chars,
                     title=title,
+                    goal=record.user_prompt if record.provenance.get("task_scope") else "",
                     gatekeeper_events=record.gatekeeper_events,
                     # §3.6 账本（A2a-4）：与事件账本同款透传——同一个
                     # list 对象，循环往里 append，这里在收口时统一盖 ts。
