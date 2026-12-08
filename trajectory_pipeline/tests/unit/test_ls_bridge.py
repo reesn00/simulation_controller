@@ -22,7 +22,10 @@ from trajectory_pipeline.evaluation.ls_bridge.exporter import (
     read_scout_records,
 )
 from trajectory_pipeline.evaluation.ls_bridge.push_index import PushIndex, PushRecord
-from trajectory_pipeline.evaluation.ls_bridge.scan import scan_for_credentials
+from trajectory_pipeline.evaluation.ls_bridge.scan import (
+    scan_for_credentials,
+    scan_views,
+)
 from trajectory_pipeline.evaluation.ls_bridge.scorecard import (
     NEGATIVE_SCORE_THRESHOLD,
     build_risk_hints,
@@ -307,6 +310,30 @@ class TestScan:
             settings=CredentialScanSettings(enabled=False),
         ) == []
 
+    def test_scan_views读传入的载荷(self):
+        """``scan_views`` 扫的是**传入的载荷** —— 不是 ``task.data``。
+
+        ⚠️ 这条钉住的是**安全红线**：扫描若从 ``task.data`` 取，
+        而 ``task.data`` 不再存 ``*_view_raw``（LS 端只展示渲染文本，
+        存原始副本会让载荷与页面 DOM 翻倍），扫描就**静默扫不到任何
+        东西** —— 不报错、不崩，凭据直接被推上 LS。
+        """
+        payloads = {"messages_view_raw": [{"content": "password=supersecret123"}]}
+        hits = scan_views(payloads, ("messages_view_raw",), CredentialScanSettings())
+        assert hits, "凭据在源里却没扫到 —— 扫描覆盖面塌了"
+
+    def test_scan_views不依赖data字段名(self):
+        """载荷映射的键名与 ``task.data`` 的键名**解耦**。
+
+        传别的键名也要扫得到 —— 证明它扫的是「传进来的东西」。
+        """
+        hits = scan_views(
+            {"随便什么键": {"content": "password=supersecret123"}},
+            ("随便什么键",),
+            CredentialScanSettings(),
+        )
+        assert hits
+
 
 # ── exporter ───────────────────────────────────────────────────────
 
@@ -331,7 +358,8 @@ class TestExporter:
         data = task["data"]
         assert data["sample_id"] == "s-001"
         assert data["status"] == "positive"
-        assert "播放这首歌" in data["messages_text"]
+        # 轨迹只展示 openai 视图（messages 段的超集）—— messages_text 不再进 data
+        assert "播放这首歌" in data["openai_text"]
         assert "play" in data["openai_text"]
         assert "gate: pass" in data["meta_text"]
         assert "inner_id" not in task  # LS 1.23 字符串 inner_id 不去重, 不发
@@ -356,6 +384,49 @@ class TestExporter:
         )
         task, prediction, hits = export_one(rec, "positive", views_root=views_root)
         assert task is None and hits
+
+    def test_凭据扫描不依赖data里的raw字段(self):
+        """**扫描覆盖面不随落库形态变**（安全红线，2026-12-08）。
+
+        LS 端只展示渲染后的文本 ⇒ ``task.data`` 不再存 ``*_view_raw``
+        原始副本（存了会让每条 task 的载荷与页面 DOM 翻倍）。
+
+        ⇒ 扫描必须读**源**。若改成读 ``task.data``，字段一去掉，
+        扫描就静默扫不到任何东西：不报错、不崩，凭据直接被推上 LS。
+
+        本测的形状 = 真实调用点的那两行：
+        ``scan_views(_scan_source(views), _SCAN_VIEW_KEYS, settings)``。
+        """
+        from trajectory_pipeline.evaluation.ls_bridge.exporter import (
+            _SCAN_VIEW_KEYS,
+            _scan_source,
+        )
+
+        views = {
+            "messages": [{"role": "user", "content": "hi"}],
+            "openai": {
+                "trajectory_id": "t-001",
+                "messages": [{"role": "assistant", "content": "key is sk-" + "a" * 20}],
+                "tools": [],
+            },
+            "meta": {},
+        }
+        hits = scan_views(_scan_source(views), _SCAN_VIEW_KEYS, CredentialScanSettings())
+        assert hits, "task.data 没有 raw 字段时, 扫描必须仍能命中（读源, 不读 data）"
+
+    def test_扫描源覆盖三个原始视图(self):
+        """扫描源 = 渲染前的三个原始视图，一个都不能少。"""
+        from trajectory_pipeline.evaluation.ls_bridge.exporter import (
+            _SCAN_VIEW_KEYS,
+            _scan_source,
+        )
+
+        views = {"messages": [{"role": "user", "content": "m"}],
+                 "openai": {"messages": [], "tools": []},
+                 "meta": {"gate": "pass"}}
+        src = _scan_source(views)
+        assert set(src) == set(_SCAN_VIEW_KEYS)
+        assert all(src[k] for k in _SCAN_VIEW_KEYS), "有视图没进扫描源"
 
     def test_export_batch_缺视图进skipped(self, scout_dir, tmp_path):
         # 只有 s-001 的视图, s-002 缺 → skipped(本测测的是旧 per-unit 路径)
@@ -404,14 +475,22 @@ class TestExporter:
         data, _card = build_task_data(_record(), "positive", views)
         assert data["audit_text"].startswith("机器判定: 合格")
 
-    def test_build_task_data的扫描字段在渲染前(self, views_root):
+    def test_build_task_data不存原始视图副本(self, views_root):
+        """``task.data`` **不存**原始视图副本（2026-12-08）。
+
+        ⚠️ 存了会让每条 task 的载荷与页面 DOM 翻倍：DM 列表页把每条
+        task 的每个字段渲染成单元格 ⇒ 实测 536 万字符的 DOM。
+
+        **凭据扫描读源**（原始视图），不读 data ⇒ 覆盖面不受影响。
+        """
         record = _record()
         views = {
             "messages": [{"role": "user", "content": "hi"}],
             "openai": [], "meta": {},
         }
         data, card = build_task_data(record, "positive", views)
-        assert data["messages_view_raw"] == views["messages"]
+        for key in ("messages_view_raw", "openai_view_raw", "meta_view_raw"):
+            assert key not in data, f"task.data 里不该有原始副本 {key}"
         assert card["schema_version"] == "scorecard.v2"
 
     def test_prediction_禁用scorecard时为None(self):

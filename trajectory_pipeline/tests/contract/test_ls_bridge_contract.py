@@ -137,14 +137,78 @@ class TestControlNameSync:
     def test_task_data键都有XML占位(self) -> None:
         """task.data 的展示键必须能在 XML 里找到 ``$key`` 占位,
         否则标注页该块渲染为空 —— 且 import 不报错。
+
+        ⚠️ ``messages_text`` **不再进 data**（2026-12-08）：轨迹只展示
+        openai 视图（它是 messages 段的超集）。``messages_view`` 控件
+        留着但指向恒空的 ``$messages_view_text`` —— 控件名必须留着，
+        否则已有人工标注里的 ``from_name=messages_view`` region 成孤儿。
         """
         xml = XML_PATH.read_text(encoding="utf-8")
         for key in (
             "task_id", "sample_id", "status", "tags_text", "audit_text",
-            "scorecard_text", "risk_hints_text", "messages_text",
+            "scorecard_text", "risk_hints_text", "messages_view_text",
             "openai_text", "meta_text",
         ):
             assert f"${key}" in xml, f"label_config 缺少占位符 ${key}"
+
+    def test_不再放原始视图副本(self) -> None:
+        """``task.data`` **不存**原始视图副本（``*_view_raw``）。
+
+        ⚠️ 存了会让每条 task 的载荷与页面 DOM 翻倍：raw 与渲染文本
+        各占一半（95 条实测 22.15 MB → 14.79 MB，去掉 raw 后 → 3.5 MB），
+        而 DM 列表页会把每条 task 的每个字段渲染成单元格 ⇒ 536 万字符
+        的 DOM（实测）。
+
+        **凭据扫描不受影响**：它读**源**（原始视图），不读 data
+        —— 见 ``scan_views`` 与 ``exporter._scan_source``。
+        """
+        from trajectory_pipeline.evaluation.ls_bridge.exporter import (
+            _SCAN_VIEW_KEYS,
+            build_task_data,
+        )
+        from trajectory_pipeline.evaluation.ls_bridge.scorecard import (
+            build_scorecard,
+        )
+
+        views = {
+            "messages": [{"role": "user", "content": "hi"}],
+            "openai": {"messages": [], "tools": []},
+            "meta": {"gate": "pass"},
+        }
+        record = {
+            "sample_id": "s-001", "task_id": "T001", "run_id": "r-001",
+            "status": "scored", "scores": [], "tags": [],
+        }
+        data, _card = build_task_data(record, "positive", views)
+        for key in _SCAN_VIEW_KEYS:
+            assert key not in data, (
+                f"task.data 里不该有原始副本 {key} —— 它让载荷与页面 DOM 翻倍"
+            )
+
+    def test_只留openai视图作轨迹(self) -> None:
+        """轨迹**只**留 openai 视图；``messages_text`` 不再进 data。
+
+        openai 视图是 messages 段的**超集**（含 tools 备选声明 +
+        结构化 tool_calls；95 条逐行核对：messages 段没有一行是
+        openai 段没有的）⇒ 展示两份就是纯冗余。
+        """
+        from trajectory_pipeline.evaluation.ls_bridge.exporter import build_task_data
+
+        views = {
+            "messages": [{"role": "user", "content": "hi"}],
+            "openai": {"messages": [{"role": "user", "content": "hi"}], "tools": []},
+            "meta": {"gate": "pass"},
+        }
+        record = {
+            "sample_id": "s-001", "task_id": "T001", "run_id": "r-001",
+            "status": "scored", "scores": [], "tags": [],
+        }
+        data, _card = build_task_data(record, "positive", views)
+        assert "messages_text" not in data, "messages_text 不该再进 data"
+        assert "openai_text" in data, "openai_text 必须留 —— 它是唯一展示的轨迹"
+        assert data["messages_view_text"] == "", (
+            "messages_view 占位值必须恒空（控件留着只为兼容已有人工标注的 region）"
+        )
 
     def test_负例阈值与scout一致(self) -> None:
         from trajectory_pipeline.evaluation.ls_bridge.scorecard import (

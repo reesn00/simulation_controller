@@ -14,7 +14,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Mapping
 
 from trajectory_pipeline.evaluation.ls_bridge.settings import CredentialScanSettings
 
@@ -63,13 +63,31 @@ def scan_for_credentials(
 
 
 def scan_views(
-    data: dict[str, Any], views: tuple[str, ...], settings: CredentialScanSettings
+    payloads: Mapping[str, Any],
+    views: tuple[str, ...],
+    settings: CredentialScanSettings,
 ) -> list[ScanHit]:
-    """对 task.data 的若干字段逐一扫描（exporter 的批量入口）。"""
+    """对若干视图**逐一扫描**（exporter 的批量入口）。
+
+    ⚠️ **参数是「视图名 → 载荷」的映射，不是 ``task.data`` 本身**：
+    扫描的对象是**原始视图**（渲染前的数据），不是 ``task.data`` 里的
+    渲染文本。
+
+    **为什么不能从 ``task.data`` 取**（2026-12-08 实测踩到）：``task.data``
+    里的 ``*_view_raw`` 字段是**可选的**——LS 端只展示渲染后的文本，
+    原始副本不必也不应跟着落库（落了就让每条 task 的载荷翻倍，
+    标注页与列表页的 DOM 跟着翻倍）。若扫描仍从 ``data`` 里取，
+    字段一去掉，扫描就**静默扫不到任何东西**：不报错、不崩、
+    凭据直接被推上 LS（踩安全红线，且比报错更难查）。
+
+    ⇒ **扫描永远读「源」**：调用方把原始视图传进来，
+    落库形态怎么变都不影响扫描覆盖面。
+    """
     hits: list[ScanHit] = []
     for view in views:
-        if view in data and data[view]:
-            hits.extend(scan_for_credentials(data[view], view=view, settings=settings))
+        payload = payloads.get(view)
+        if payload:
+            hits.extend(scan_for_credentials(payload, view=view, settings=settings))
     return hits
 
 

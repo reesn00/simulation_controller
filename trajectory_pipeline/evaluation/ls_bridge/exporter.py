@@ -34,7 +34,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-from trajectory_pipeline.evaluation.ls_bridge.scan import ScanHit, scan_for_credentials
+from trajectory_pipeline.evaluation.ls_bridge.scan import (
+    ScanHit,
+    scan_views,
+)
 from trajectory_pipeline.evaluation.ls_bridge.scorecard import (
     CONFIDENCE_TO_SCORE,
     DIMENSION_LABELS,
@@ -73,8 +76,31 @@ BUCKET_FILES: dict[str, str] = {
 RISK_HINTS_CONTROL = "risk_hints"
 TASK_ANCHOR_CONTROL = "task_anchor"
 
-#: 凭据扫描覆盖的 task.data 字段（渲染前的**原始视图**）。
+#: 凭据扫描覆盖的**原始视图**（渲染前的数据）。
+#:
+#: ⚠️ **这是扫描「源」的键名，不是 ``task.data`` 的键名**——
+#: 两者历史上同名（``task.data`` 里确实存过 ``*_view_raw``），
+#: 现在 ``task.data`` **不再存原始副本**（LS 端只展示渲染后的文本，
+#: 存副本会让每条 task 的载荷与页面 DOM 翻倍）。
+#:
+#: **扫描必须读源**：若改成读 ``task.data``，字段一去掉，
+#: 扫描就静默扫不到任何东西——不报错、不崩，凭据直接被推上 LS。
+#: 见 :func:`scan_views` 的注释。
 _SCAN_VIEW_KEYS = ("messages_view_raw", "openai_view_raw", "meta_view_raw")
+
+
+def _scan_source(views: Mapping[str, Any]) -> dict[str, Any]:
+    """原始视图 → **扫描用的载荷映射**（键名沿用 :data:`_SCAN_VIEW_KEYS`）。
+
+    这是凭据扫描**唯一**的数据来源：取的是渲染前的原始视图，
+    与「``task.data`` 里存了什么」**解耦**——LS 端落库形态变了，
+    扫描覆盖面不变。
+    """
+    return {
+        "messages_view_raw": views.get("messages"),
+        "openai_view_raw": views.get("openai"),
+        "meta_view_raw": views.get("meta"),
+    }
 
 
 def _dimension_text(dim: str) -> str:
@@ -460,9 +486,15 @@ def build_task_data(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """ScoutRecord + P3 视图 → ``(task.data, scorecard)``。
 
-    ``data`` 里同时放渲染文本（标注页展示）与原始视图（``*_view_raw``,
-    凭据扫描用 + JSON 导出留底）。**不放 inner_id** —— LS 1.23 对字符串
-    inner_id 不去重, 台账才是唯一防线。
+    ``data`` 放**标注页要展示的东西**：轨迹只留 ``openai_text``
+    （P3 function-calling 训练视图，含 tools 备选声明与结构化 tool_calls
+    —— 是 messages 段的**超集**），加判定元数据与时间戳。
+    **不放原始视图副本**（``*_view_raw``）—— 本地 P3/T 视图是真源，
+    LS 端存一份原始 JSON 会让每条 task 的载荷与页面 DOM 翻倍。
+    凭据扫描读**源**（见 :func:`_scan_source`），与落库形态解耦。
+
+    **不放 inner_id** —— LS 1.23 对字符串 inner_id 不去重,
+    台账才是唯一防线。
 
     ``generated_at`` / ``uploaded_at``（2026-10-19 增量六十一补）—— 两个
     时间点都给标注员,核对批次边界用:前者是 P3 视图落盘时间(数据生成),
@@ -481,12 +513,11 @@ def build_task_data(
         "audit_text": render_audit_text(record, bucket),
         "scorecard_text": render_scorecard_text(scorecard),
         "risk_hints_text": render_risk_hints(scorecard),
-        "messages_text": render_messages_text(views.get("messages")),
+        # 轨迹只展示 openai 视图（超集，含 tools）—— 见 export_trajectory_one 的注释
         "openai_text": render_openai_text(views.get("openai")),
         "meta_text": render_meta_text(views.get("meta")),
-        "messages_view_raw": views.get("messages"),
-        "openai_view_raw": views.get("openai"),
-        "meta_view_raw": views.get("meta"),
+        # ``messages_view`` 控件的占位值（恒空）—— 控件名须留，理由同 export_trajectory_one
+        "messages_view_text": "",
         "generated_at": generated_at,
         "uploaded_at": uploaded_at,
     }
@@ -609,10 +640,8 @@ def export_one(
         scorecard = {**scorecard, "enabled": False}
 
     scan = scan_settings if scan_settings is not None else CredentialScanSettings()
-    hits: list[ScanHit] = []
-    for view in _SCAN_VIEW_KEYS:
-        if data.get(view):
-            hits.extend(scan_for_credentials(data[view], view=view, settings=scan))
+    # ⚠️ 扫描**读源**（原始视图），不读 task.data —— 见 _scan_source 的注释
+    hits = scan_views(_scan_source(views), _SCAN_VIEW_KEYS, scan)
     if hits:
         return None, None, hits
 
@@ -700,12 +729,19 @@ def export_trajectory_one(
         "audit_text": _render_trajectory_audit_text(record, bucket),
         "scorecard_text": render_scorecard_text(scorecard),
         "risk_hints_text": render_risk_hints(scorecard),
-        "messages_text": render_messages_text(views.get("messages")),
+        # 轨迹**只展示 openai 视图**（P3 function-calling 训练视图）：
+        # 它含 tools 备选声明 + 结构化 tool_calls，是 messages 段的**超集**
+        # （95 条逐行核对：messages 段没有一行是 openai 段没有的）⇒
+        # 展示它一份即可，两份都存就是纯冗余（各占 300 万字符）。
         "openai_text": render_openai_text(views.get("openai")),
         "meta_text": render_meta_text(views.get("meta")),
-        "messages_view_raw": views.get("messages"),
-        "openai_view_raw": views.get("openai"),
-        "meta_view_raw": views.get("meta"),
+        # ``messages_view`` 控件的**占位值**（恒为空串）。
+        # ⚠️ 控件名必须留着：LS 端已有人工标注（task 91）里存着
+        # ``from_name=messages_view`` 的 region —— 删控件会让那条 region
+        # 成孤儿（服务端不校验 from_name ⇒ 不报错，但可能在下次编辑
+        # 提交时被丢掉）。控件在、值为空 ⇒ region 不孤儿，
+        # 而标注员的修正稿仍留在 annotation 里。
+        "messages_view_text": "",
         # per-Run 专用字段(标注员跳查 + 复查聚合口径)
         "unit_outcomes": list(record.get("unit_outcomes") or []),
         "aggregation_log_text": _render_aggregation_log(
@@ -718,10 +754,8 @@ def export_trajectory_one(
     }
 
     scan = scan_settings if scan_settings is not None else CredentialScanSettings()
-    hits: list[ScanHit] = []
-    for view in _SCAN_VIEW_KEYS:
-        if data.get(view):
-            hits.extend(scan_for_credentials(data[view], view=view, settings=scan))
+    # ⚠️ 扫描**读源**（原始视图），不读 task.data —— 见 _scan_source 的注释
+    hits = scan_views(_scan_source(views), _SCAN_VIEW_KEYS, scan)
     if hits:
         return None, None, hits
 

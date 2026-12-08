@@ -323,8 +323,10 @@ class TestExportTrajectoryOne:
         assert data["status"] == "positive"
         assert "T001__r-1__search" in data["unit_outcomes"]
         assert "聚合留痕" in data["aggregation_log_text"] or "(无聚合留痕)" in data["aggregation_log_text"]
-        # messages 视图来自 T 视图,不是 P3 单元视图
-        assert "播放这首歌" in data["messages_text"]
+        # 轨迹只展示 openai 视图（来自 T 视图,不是 P3 单元视图）
+        # —— openai 视图是 messages 段的超集,故 messages_text 不再进 data
+        assert "播放这首歌" in data["openai_text"]
+        assert "messages_text" not in data
 
     def test_T视图缺失返None(self, tmp_path: Path):
         rec = _trajectory()

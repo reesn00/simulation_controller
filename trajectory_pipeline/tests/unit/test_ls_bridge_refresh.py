@@ -176,8 +176,34 @@ class TestPlanRefresh:
         )
         assert plan.count == 1
         assert plan.items[0].ls_task_id == 591
+        # 旧卡存着原始副本、新卡不存 ⇒ 差异字段含它（去掉是一次性动作，
+        # 刷完第二轮就幂等了 —— 见 test_去raw后再刷_幂等）。
         assert "messages_view_raw" in plan.items[0].diff_fields
         assert not client.calls, "计划阶段不许写"
+
+    def test_去raw后再刷_幂等(self, scene):
+        """去掉原始副本后的第二轮刷新**不再报差异**（2026-12-08）。
+
+        去 ``*_view_raw`` 是一次性动作：第一轮 95 条全报差异（该刷的
+        都刷了），第二轮必须干净 —— 否则每次 refresh 都会把 95 条
+        重新推一遍（无谓的写，且掩盖真正的内容变化）。
+        """
+        scout_dir, views_root, client = scene
+        # 第一轮：把新 data 写回 fake client 的 task（模拟刷完）
+        plan1 = plan_refresh(
+            scout_dir, client=client, task_views_root=views_root, project_id=77,
+        )
+        assert plan1.count == 1
+        new_data = plan1.items[0].new_data
+        assert "messages_view_raw" not in new_data
+        client.tasks["T001__r-1"]["data"] = new_data
+
+        # 第二轮：应当无差异
+        plan2 = plan_refresh(
+            scout_dir, client=client, task_views_root=views_root, project_id=77,
+        )
+        assert plan2.count == 0, f"第二轮仍报差异: {plan2.items}"
+        assert "T001__r-1" in plan2.unchanged
 
     def test_内容一致_归unchanged(self, scene):
         scout_dir, views_root, client = scene
