@@ -301,6 +301,15 @@ def parse_gold(raw: Mapping[str, Any] | None) -> GoldSet:
 
     rows_raw = raw.get("rows")
     rows_raw = rows_raw if isinstance(rows_raw, (list, tuple)) else ()
+    dropped = [
+        index for index, item in enumerate(rows_raw)
+        if not isinstance(item, Mapping)
+    ]
+    if dropped:
+        # 静默跳过非对象行会让金标分母变小、且没人看得出来。
+        problems.append(
+            f"rows[{dropped[0]}] 起有 {len(dropped)} 行不是对象"
+            f"（下标 {dropped}）——已跳过，这份金标不能当完整数据用")
     seen: set[str] = set()
     rows = tuple(
         _parse_row(r, seen) for r in rows_raw if isinstance(r, Mapping)

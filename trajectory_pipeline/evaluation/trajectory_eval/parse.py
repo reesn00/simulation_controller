@@ -33,9 +33,17 @@ from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
 from trajectory_pipeline.common.elements import element_name
+from trajectory_pipeline.perception.base import Q
 from trajectory_pipeline.perception.replay import observation_of
-from trajectory_pipeline.perception.rule_perceptor import is_play_control
-from trajectory_pipeline.executor.branches import terminal_shape_branch
+from trajectory_pipeline.perception.rule_perceptor import (
+    RulePerceptor,
+    is_play_control,
+)
+from trajectory_pipeline.executor.branches import (
+    decision_branch,
+    precondition_failed,
+    terminal_shape_branch,
+)
 
 #: 渲染器在「没有观察」时输出的那一句（``views.render_observation``）。
 MISSING_OBSERVATION_TEXT = "（本步没有取到页面内容）"
@@ -515,14 +523,82 @@ def _play_page_url(observations: Sequence[Mapping[str, Any]]) -> str:
     return ""
 
 
+def _decided_branch(
+    decision: Any,
+    *,
+    obs: Any,
+    pre_obs: Any,
+    source: str,
+) -> tuple[str | None, str, str]:
+    """一条感知层 ``Decision`` → 分支，**带记账降级**。
+
+    与生产 :meth:`~trajectory_pipeline.executor.branches.RunLedger.record_from`
+    同一条纪律：``decision_branch`` 只负责映射，前置事实由
+    ``precondition_failed`` 核；不成立就降 ``unresolved``，不硬贴负标签。
+    """
+    branch = decision_branch(decision)
+    if not branch:
+        # ``answer=True``：成功不是失败分支（生产同口径）。
+        return None, str(decision.evidence or ""), source
+    if branch == BRANCH_UNRESOLVED:
+        return BRANCH_UNRESOLVED, str(decision.evidence or ""), source
+    reason = precondition_failed(branch, obs, pre_obs, decision)
+    if reason:
+        return (
+            BRANCH_UNRESOLVED,
+            f"{decision.evidence}\n[记账降级] 本该记 {branch}，但{reason}——"
+            f"该分支的前置事实不成立，不贴这条负标签",
+            source,
+        )
+    return branch, str(decision.evidence or ""), source
+
+
+def _play_click_index(
+    actions: Sequence["ParsedAction"], decision: Any,
+) -> int | None:
+    """③ 找到的播放控件 → 轨迹里点击它的那一步。
+
+    先按 ``ref`` 精确对（③ 的 payload 与生产链同源），再按控件文案
+    ``is_play_control`` 对——camofox 面的 click 参数可能没有 ref。
+    """
+    ref = str((getattr(decision, "payload", None) or {}).get("ref") or "")
+    if ref:
+        for index, action in enumerate(actions):
+            if action.tool != "click":
+                continue
+            if str((action.arguments or {}).get("ref") or "") == ref:
+                return index
+    for index, action in enumerate(actions):
+        if action.tool != "click":
+            continue
+        if is_play_control(element_name(action.arguments or {})):
+            return index
+    return None
+
+
 def _derive_branch(
-    observations: Sequence[Mapping[str, Any]], landed_url: str
-) -> tuple[str, str, str]:
+    observations: Sequence[Mapping[str, Any]],
+    landed_url: str,
+    actions: Sequence["ParsedAction"] = (),
+    *,
+    step_observations: Sequence[Mapping[str, Any] | None] = (),
+    perceptor: Any = None,
+) -> tuple[str | None, str, str]:
     """轨迹证据 → 分支名。**证据不足落 ``unresolved``，不猜成功。**
 
-    当前只接了一条**规则检测器**（终局形态：错误页 / 内容损坏 / 访问被挡），
-    因为它是「单帧可判、无需语义模型」的那一类。更细的判断点要重跑感知层
-    的判读链，那属于实现前置（设计方案 §5 #1），未落地前一律 fail-closed。
+    判读链与生产链同序（设计方案 §5 #1）：
+
+    1. **终局形态**（确定性规则）：错误页 / 内容损坏 / 访问被挡；
+    2. ② ``IS_REACHABLE``——只有答 False 才落分支；答 None 只记一句，
+       继续往下（评测侧的能力边界不该把后面能判的题一起废掉）；
+    3. ③ ``FIND_PLAY_CONTROL`` → False 落 ``no_play_control``（带前置事实核）；
+    4. ④ ``PLAYER_OK``——找到并点击了播放控件时，对**点击后**的观察判定：
+       True = 成功（分支为 ``None``）、False 落负分支（带前置事实核）、
+       None = ``player_unverified``（到了播放页但判不了）。
+
+    ``perceptor`` 缺省走 :class:`RulePerceptor`（确定性，能力边界如实
+    fail-closed）；``llm_client`` 在链上时由调用方注入
+    :class:`~trajectory_pipeline.perception.llm_perceptor.LLMPerceptor`。
     """
     for observation in reversed(list(observations)):
         parsed = observation_of(observation)
@@ -530,16 +606,88 @@ def _derive_branch(
             parsed, site_url=parsed.url or landed_url)
         if branch:
             return branch, evidence, "terminal_shape"
-    return (
-        BRANCH_UNRESOLVED,
-        "轨迹内没有机器可判的终局形态 ⇒ 落 unresolved（fail-closed，不猜成功）",
-        "",
-    )
+
+    if not observations:
+        return (
+            BRANCH_UNRESOLVED,
+            "该站点没有任何观察 ⇒ 落 unresolved（fail-closed，不猜成功）",
+            "",
+        )
+
+    judge = perceptor if perceptor is not None else RulePerceptor()
+    last = observation_of(observations[-1])
+
+    reach = judge.decide(Q.IS_REACHABLE, last)
+    if reach.answer is False:
+        return _decided_branch(
+            reach, obs=last, pre_obs=None, source="IS_REACHABLE")
+    skipped: list[str] = []
+    if reach.answer is None and str(reach.evidence or "").strip():
+        skipped.append(f"② 判不出（{reach.evidence}）")
+
+    find = judge.decide(Q.FIND_PLAY_CONTROL, last)
+    if find.answer is False:
+        return _decided_branch(
+            find, obs=last, pre_obs=None, source="FIND_PLAY_CONTROL")
+    if find.answer is None:
+        skipped.append(f"③ 判不出（{find.evidence}）")
+        return (
+            BRANCH_UNRESOLVED,
+            "；".join(skipped + ["没有可判的分支证据 ⇒ 落 unresolved"]),
+            "",
+        )
+
+    click_index = _play_click_index(actions, find)
+    if click_index is None:
+        return (
+            BRANCH_UNRESOLVED,
+            "；".join(skipped + [
+                "页面有播放控件，但轨迹没有点击它——④ 没有对象，"
+                "不把「没点」写成「看不了」",
+            ]),
+            "FIND_PLAY_CONTROL",
+        )
+
+    # ⚠️ 必须读**按步对齐**的观察，不能用过滤后的 observations 下标：
+    # 前面某一步没有回执时，过滤后的下标会整体前移一格（错的还很像对的）。
+    aligned_obs = step_observations or observations
+    if click_index >= len(aligned_obs):
+        return (
+            BRANCH_UNRESOLVED,
+            "；".join(skipped + ["点击播放控件后没有观察——④ 没有对象"]),
+            "",
+        )
+    post_raw = aligned_obs[click_index]
+    if not post_raw:
+        return (
+            BRANCH_UNRESOLVED,
+            "；".join(skipped + ["点击播放控件后没有观察——④ 没有对象"]),
+            "",
+        )
+    post = observation_of(post_raw)
+    pre_raw = aligned_obs[click_index - 1] if click_index else None
+    pre = observation_of(pre_raw) if pre_raw else last
+
+    player = judge.decide(Q.PLAYER_OK, post)
+    if player.answer is True:
+        return None, str(player.evidence or ""), "PLAYER_OK"
+    if player.answer is None:
+        return (
+            "player_unverified",
+            "；".join(skipped + [
+                "点击后到了播放页，但播放组件能不能用判不出来"
+                "（页面证据不足，不是负样本）",
+            ]),
+            "PLAYER_OK",
+        )
+    return _decided_branch(
+        player, obs=post, pre_obs=pre, source="PLAYER_OK")
 
 
 def sites_of(
     messages: Sequence[Mapping[str, Any]], *,
     trajectory_id: str = "",
+    perceptor: Any = None,
 ) -> tuple[SiteUnit, ...]:
     """消息流 → 站点级评分单元。
 
@@ -551,6 +699,9 @@ def sites_of(
     同 host 的 goto / click / fill / press 留在同一单元里。
     **搜索引擎页本身不是评分单元**（``site_url`` 必须是非搜索引擎 URL）——
     搜索阶段的动作留在轨迹级（D-2 读全量动作），不摊进站点分母。
+
+    ``perceptor`` 传给分支判读链（:func:`_derive_branch`）：缺省用确定性
+    规则版，注入 LLM 版时 ②③④ 会真的向模型提问。
     """
     steps = steps_of(messages)
     if not steps:
@@ -630,7 +781,20 @@ def sites_of(
             notes.append("site_url_absent")
         if not gotos:
             notes.append("站点起点按首跳观察推断（没有 goto 的候选地址）")
-        branch, evidence, source = _derive_branch(observations, landed_url)
+        actions = tuple(
+            ParsedAction(
+                step_index=step.index,
+                tool=step.tool,
+                arguments=step.arguments,
+                tool_call_id=step.tool_call_id,
+            )
+            for step in group
+        )
+        branch, evidence, source = _derive_branch(
+            observations, landed_url, actions,
+            step_observations=tuple(step.observation for step in group),
+            perceptor=perceptor,
+        )
         units.append(SiteUnit(
             unit_id=f"{trajectory_id}__site-{len(units) + 1}",
             site_index=len(units) + 1,
@@ -639,15 +803,7 @@ def sites_of(
             play_page_url=_play_page_url(observations),
             step_start=group[0].index,
             step_end=group[-1].index + 1,
-            actions=tuple(
-                ParsedAction(
-                    step_index=step.index,
-                    tool=step.tool,
-                    arguments=step.arguments,
-                    tool_call_id=step.tool_call_id,
-                )
-                for step in group
-            ),
+            actions=actions,
             observations=observations,
             claimed_outcome=claimed,
             trajectory_branch=branch,

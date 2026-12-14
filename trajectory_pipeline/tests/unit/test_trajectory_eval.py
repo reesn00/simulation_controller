@@ -190,7 +190,9 @@ class Test站点切分:
         )
         unit = parsemod.sites_of(messages, trajectory_id="T")[0]
         assert unit.trajectory_branch == parsemod.BRANCH_UNRESOLVED
-        assert unit.branch_source == ""
+        # 判读链走到了 ③（页面有播放控件但没点），仍不许猜成功
+        assert unit.branch_source == "FIND_PLAY_CONTROL"
+        assert "没有点击它" in unit.branch_evidence
 
     def test_终局形态规则检测器给出分支(self):
         blocked = {
@@ -414,7 +416,11 @@ class Test接线:
         row = self._run().trajectories[0]
         assert row.sample_items["D-2"].state == "undetermined"
         assert row.sample_items["D-2"].score is None
-        assert row.sample_items["D-9"].state == "untestable"
+        # ``not_evaluated`` 是「本维不适用」（闸门未触发 / 没有前提），按
+        # rubric G-9 记未核 5 档、不阻断出分；把它落成 untestable 会让每条
+        # 轨迹恒 partial、release_decision 永远出不了 go（D-9 结构性不可达）。
+        assert row.sample_items["D-9"].state == "scored_unverified"
+        assert row.sample_items["D-9"].score == 5
         assert row.status == "partial"
 
     def test_站点四项与轨道B(self):
@@ -456,4 +462,333 @@ class Test接线:
         assert row.status == "invalid"
         assert row.sites == ()
         assert all(i.state == "invalid" for i in row.sample_items.values())
+        assert report.release.decision == rpt.DECISION_PAUSE
+
+
+# ══════════════════════════════════════════════════════════════════
+# D-9 接线：rationale 必须真的进 Sample，not_evaluated 不许阻断出分
+# ══════════════════════════════════════════════════════════════════
+
+
+_THINK_后见 = "点进去应该能看到「独家花絮抢先看」的段落"
+
+
+def _assistant_with_think(
+    call_id: str, name: str, arguments: dict, think: str,
+) -> dict:
+    message = _assistant_call(call_id, name, arguments)
+    message["content"] = think
+    return message
+
+
+def _record_with_think(think: str) -> dict:
+    """第二步的思考引用了本步观察才出现的实体——闸门必须判 temporal_leak。"""
+    after = dict(_OBS)
+    after.update({
+        "page_title": "播放页",
+        "url": "https://v.a.com/play/2",
+        "body_text": "正在播放，独家花絮抢先看",
+        "interactive_elements": [{"role": "button", "name": "播放"}],
+        "links": [],
+    })
+    record = _record_for_bridge()
+    record["messages"] = _messages(
+        _assistant_call("c1", "goto", {"url": "https://v.a.com/v/1"}),
+        _tool_msg("c1", _OBS),
+        _assistant_with_think("c2", "click", {"ref": "e1"}, think),
+        _tool_msg("c2", after),
+    )
+    return record
+
+
+class _Judge:
+    """D-9 的 LLM 替身：只记录 prompt，返回固定 verdict。"""
+
+    def __init__(self) -> None:
+        self.prompts: list[tuple[str, str]] = []
+
+    def chat(self, system: str, user: str) -> str:
+        import json
+
+        self.prompts.append((system, user))
+        return json.dumps(
+            {"verdict": "hindsight", "evidence": "第 2 步的观察才出现该段落"},
+            ensure_ascii=False,
+        )
+
+
+class TestD9接线:
+    def _sample(self, record: dict):
+        from trajectory_pipeline.evaluation.trajectory_eval import bridge
+
+        parsed = bridge.parse_record(record)
+        steps = parsemod.steps_of(parsed.messages)
+        return parsed, steps, bridge._trajectory_sample(
+            parsed, steps, "camofox-1")
+
+    def test_assistant思考原样进rationale且闸门真的跑了(self):
+        record, steps, sample = self._sample(_record_with_think(_THINK_后见))
+        # 空思考的步保留空条目，不省略（省略会让后续步错位一格）
+        assert [r.text for r in sample.rationales] == ["", _THINK_后见]
+        assert sample.rationale_missing is False
+        assert sample.gate.status == "failed"
+        assert any("temporal_leak" in r for r in sample.gate.reasons)
+
+    def test_闸门failed时D9走LLM并按verdict出分(self):
+        from trajectory_pipeline.evaluation.trajectory_eval import bridge
+
+        judge = _Judge()
+        report = bridge.evaluate_trajectories(
+            [_record_with_think(_THINK_后见)], llm_client=judge)
+        item = report.trajectories[0].sample_items["D-9"]
+        assert item.state == "scored"
+        assert item.score is not None
+        assert judge.prompts, "闸门 failed 必须强制走 LLM 复检"
+        # D-2 / D-3 也会用同一个 client，按内容找 D-9 的那一轮
+        assert any(_THINK_后见 in user for _, user in judge.prompts)
+
+    def test_没有思考文本时不阻断出分(self):
+        from trajectory_pipeline.evaluation.trajectory_eval import bridge
+
+        report = bridge.evaluate_trajectories([_record_for_bridge()])
+        item = report.trajectories[0].sample_items["D-9"]
+        # rubric G-9：无 rationale 可检 ⇒ 本维不适用，记 5 档、不阻断出分。
+        assert item.state == "scored_unverified"
+        assert item.score == 5
+        assert any("不适用" in reason for reason in item.reasons)
+
+    def test_D9未核档不再把go压成证据不足(self):
+        rows = (_row("scored", items={
+            "D-2": _item("D-2", "scored", 5),
+            "D-9": _item("D-9", "scored_unverified", 5),
+        }),)
+        assert rpt.release_decision(_report(*rows)).decision == rpt.DECISION_GO
+
+
+# ══════════════════════════════════════════════════════════════════
+# 站点分支判读链
+# ══════════════════════════════════════════════════════════════════
+
+
+_PLAYER_OBS = {
+    "page_title": "播放页",
+    "url": "https://v.a.com/play/1",
+    "body_text": "正在播放 第 1 集",
+    "interactive_elements": [{"role": "button", "name": "暂停"}],
+    "links": [],
+    "video_tag_count": 1,
+    "iframe_count": 0,
+    "degraded": [],
+    "truncated": {"source": False, "view": False},
+}
+
+_NO_PLAY_OBS = {
+    "page_title": "文章页",
+    "url": "https://v.a.com/post/1",
+    "body_text": "正文",
+    "interactive_elements": [{"role": "link", "name": "首页"}],
+    "links": [],
+    "video_tag_count": 0,
+    "iframe_count": 0,
+    "degraded": [],
+    "truncated": {"source": False, "view": False},
+}
+
+
+class _FakePerceptor:
+    """判读链替身：按题号返回固定答案，并记录问了哪些题。"""
+
+    def __init__(self, *, reach=None, find=None, player=None) -> None:
+        from trajectory_pipeline.perception.base import Q
+
+        self.answers = {
+            Q.IS_REACHABLE: reach,
+            Q.FIND_PLAY_CONTROL: find,
+            Q.PLAYER_OK: player,
+        }
+        self.asked: list[str] = []
+
+    def decide(self, question: str, obs):
+        from trajectory_pipeline.perception.base import Decision
+
+        self.asked.append(question)
+        return Decision(
+            question=question,
+            answer=self.answers.get(question),
+            confidence=1.0,
+            evidence=f"{question}=假答案",
+            source="rule",
+        )
+
+
+def _play_chain_messages(post_obs: dict) -> list[dict]:
+    return _messages(
+        _assistant_call("c1", "goto", {"url": "https://v.a.com/v/1"}),
+        _tool_msg("c1", _OBS),
+        _assistant_call(
+            "c2", "click", {"role": "button", "name": "播放"}),
+        _tool_msg("c2", post_obs),
+    )
+
+
+class Test分支判读链:
+    def test_点中播放控件且判可播才算成功(self):
+        judge = _FakePerceptor(find=True, player=True)
+        unit = parsemod.sites_of(
+            _play_chain_messages(_PLAYER_OBS), trajectory_id="T",
+            perceptor=judge)[0]
+        assert unit.trajectory_branch is None
+        assert unit.branch_source == "PLAYER_OK"
+
+    def test_缺回执的步不会让点击后观察错位(self):
+        messages = _messages(
+            _assistant_call("c1", "goto", {"url": "https://v.a.com/v/1"}),
+            _tool_msg("c1", _OBS),
+            # c2 没有回执：按步对齐的观察是 [OBS, None, PLAYER]，
+            # 过滤后的观察是 [OBS, PLAYER]——按下标取会整体错一格
+            _assistant_call("c2", "goto", {"url": "https://v.a.com/v/2"}),
+            _assistant_call(
+                "c3", "click", {"role": "button", "name": "播放"}),
+            _tool_msg("c3", _PLAYER_OBS),
+        )
+        judge = _FakePerceptor(find=True, player=True)
+        unit = parsemod.sites_of(
+            messages, trajectory_id="T", perceptor=judge)[0]
+        assert unit.trajectory_branch is None
+
+    def test_播放判不出来落player_unverified而不是负样本(self):
+        judge = _FakePerceptor(find=True, player=None)
+        unit = parsemod.sites_of(
+            _play_chain_messages(_PLAYER_OBS), trajectory_id="T",
+            perceptor=judge)[0]
+        assert unit.trajectory_branch == "player_unverified"
+        assert "不是负样本" in unit.branch_evidence
+
+    def test_播放判负带前置事实核(self):
+        judge = _FakePerceptor(find=True, player=False)
+        unit = parsemod.sites_of(
+            _play_chain_messages(_PLAYER_OBS), trajectory_id="T",
+            perceptor=judge)[0]
+        assert unit.branch_source == "PLAYER_OK"
+        # 点击前后是不同页面 ⇒ 前置事实成立，保留负分支
+        assert unit.trajectory_branch == "component_unverified"
+
+    def test_页面不可达走IS_REACHABLE(self):
+        judge = _FakePerceptor(reach=False)
+        unit = parsemod.sites_of(
+            _messages(
+                _assistant_call("c1", "goto", {"url": "https://v.a.com/v/1"}),
+                _tool_msg("c1", _OBS),
+            ),
+            trajectory_id="T", perceptor=judge)[0]
+        from trajectory_pipeline.perception.base import Q
+
+        assert judge.asked[0] == Q.IS_REACHABLE
+        assert unit.branch_source == "IS_REACHABLE"
+        # ② 答 False 但 payload 没给 access_control_type ⇒ 按 H-15 兜底
+        # unresolved（分不清是哪一类拦截，不许落合并态）
+        assert unit.trajectory_branch == parsemod.BRANCH_UNRESOLVED
+
+    def test_确定性规则版也能判没有播放控件(self):
+        unit = parsemod.sites_of(
+            _messages(
+                _assistant_call("c1", "goto", {"url": "https://v.a.com/post"}),
+                _tool_msg("c1", _NO_PLAY_OBS),
+            ),
+            trajectory_id="T")[0]
+        assert unit.trajectory_branch == "no_play_control"
+        assert unit.branch_source == "FIND_PLAY_CONTROL"
+
+
+# ══════════════════════════════════════════════════════════════════
+# P1 四项
+# ══════════════════════════════════════════════════════════════════
+
+
+class TestP1契约保真:
+    def test_tools为空时调用仍算未声明(self):
+        from trajectory_pipeline.evaluation.trajectory_eval import (
+            parse_record, validate_record,
+        )
+
+        record = _record_for_bridge()
+        record["tools"] = []
+        result = validate_record(parse_record(record))
+        assert any(f.code == "tool_undeclared" for f in result.findings)
+        assert not result.ok
+
+    def test_非对象消息不再被静默丢掉(self):
+        from trajectory_pipeline.evaluation.trajectory_eval import (
+            parse_record, validate_record,
+        )
+
+        record = _record_for_bridge()
+        record["messages"] = [
+            record["messages"][0], "不是对象", *record["messages"][1:]]
+        result = validate_record(parse_record(record))
+        assert any(f.code == "message_not_mapping" for f in result.findings)
+        assert not result.ok
+
+    def test_非对象金标行留下问题(self):
+        from trajectory_pipeline.evaluation.trajectory_eval import gold as g
+
+        payload = {
+            "schema_version": 1,
+            "gold_version": "2026-12-01",
+            "split": "calibration",
+            "gold_basis": "historical",
+            "gold_freshness_hours": None,
+            "rows": ["不是对象"],
+        }
+        parsed = g.parse_gold(payload)
+        assert any("不是对象" in p for p in parsed.problems)
+        assert not parsed.valid
+
+    def test_搜索阶段动作进B1分母(self):
+        from trajectory_pipeline.evaluation.trajectory_eval import bridge
+
+        search_obs = {
+            "page_title": "百度搜索",
+            "url": "https://www.baidu.com/s?wd=x",
+            "body_text": "搜索结果",
+            "interactive_elements": [],
+            "links": [{"text": "琅琊榜", "href": "https://v.a.com/v/1"}],
+            "video_tag_count": 0,
+            "iframe_count": 0,
+            "degraded": [],
+            "truncated": {"source": False, "view": False},
+        }
+        record = _record_for_bridge()
+        record["messages"] = _messages(
+            _assistant_call(
+                "c0", "goto", {"url": "https://www.baidu.com/s?wd=x"}),
+            _tool_msg("c0", search_obs),
+            _assistant_call("c1", "goto", {"url": "https://v.a.com/v/1"}),
+            _tool_msg("c1", _OBS),
+        )
+        row = bridge.evaluate_trajectories([record]).trajectories[0]
+        b1 = row.run_asserts["B-1"]
+        assert b1["denominator"] == 2
+        assert b1["numerator"] == 2
+
+    def test_单条评分器异常不拖垮整批(self, monkeypatch):
+        from trajectory_pipeline.evaluation.trajectory_eval import bridge
+
+        good = _record_for_bridge()
+        bad = _record_for_bridge(trajectory_id="T001__run2")
+        real = bridge.score_d2
+
+        def boom(sample, **kwargs):
+            if sample.sample_id.endswith("run2"):
+                raise RuntimeError("judge 挂了")
+            return real(sample, **kwargs)
+
+        monkeypatch.setattr(bridge, "score_d2", boom)
+        report = bridge.evaluate_trajectories([good, bad])
+        rows = {r.trajectory_id: r for r in report.trajectories}
+        assert rows["T001__run1"].status != "invalid"
+        crashed = rows["T001__run2"]
+        assert crashed.status == "invalid"
+        assert any(
+            f["code"] == "evaluation_backend_error" for f in crashed.findings)
         assert report.release.decision == rpt.DECISION_PAUSE

@@ -89,6 +89,8 @@ class TrajectoryRecord:
     messages: tuple[Mapping[str, Any], ...] = ()
     tools: tuple[Mapping[str, Any], ...] = ()
     meta: Mapping[str, Any] = field(default_factory=dict)
+    # 解析阶段丢掉的东西必须留证：静默过滤会让分母变小而看不出来。
+    parse_findings: tuple[Finding, ...] = ()
 
     # ── 派生 ──────────────────────────────────────────────────────
 
@@ -160,8 +162,29 @@ def _as_mappings(raw: Any) -> tuple[Mapping[str, Any], ...]:
     return tuple(m for m in raw if isinstance(m, Mapping))
 
 
+def _drop_findings(raw: Any, *, field_name: str) -> tuple[Finding, ...]:
+    """非对象元素被过滤时留一条 fatal 证据（不许静默丢消息/工具声明）。"""
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    dropped = [
+        index for index, item in enumerate(raw)
+        if not isinstance(item, Mapping)
+    ]
+    if not dropped:
+        return ()
+    return (Finding(
+        f"{field_name}_not_mapping",
+        f"{field_name}[{dropped[0]}] 起有 {len(dropped)} 个元素不是对象"
+        f"（下标 {dropped}）——已跳过，但这条轨迹不能按完整数据评分",
+    ),)
+
+
 def parse_record(raw: Mapping[str, Any] | None) -> TrajectoryRecord:
-    """外部 JSON → :class:`TrajectoryRecord`。**不抛**，缺字段按空值保留。"""
+    """外部 JSON → :class:`TrajectoryRecord`。**不抛**，缺字段按空值保留。
+
+    非对象元素会被过滤（下游按 Mapping 读），但**必须**在
+    ``parse_findings`` 留证：静默丢元素会让消息序列「看起来合法」。
+    """
     raw = raw if isinstance(raw, Mapping) else {}
     version = raw.get("schema_version", SCHEMA_VERSION)
     try:
@@ -180,12 +203,16 @@ def parse_record(raw: Mapping[str, Any] | None) -> TrajectoryRecord:
         messages=_as_mappings(raw.get("messages")),
         tools=_as_mappings(raw.get("tools")),
         meta=dict(meta) if isinstance(meta, Mapping) else {},
+        parse_findings=(
+            _drop_findings(raw.get("messages"), field_name="message")
+            + _drop_findings(raw.get("tools"), field_name="tool")
+        ),
     )
 
 
 def validate_record(record: TrajectoryRecord) -> ValidationResult:
     """结构校验。``fatal`` 的判据见设计方案 §1.1 / §1.2。"""
-    findings: list[Finding] = []
+    findings: list[Finding] = list(record.parse_findings)
 
     if record.schema_version != SCHEMA_VERSION:
         findings.append(Finding(
@@ -292,9 +319,12 @@ def _message_findings(
                 name = str(fn.get("name") or "").strip()
                 if not name:
                     add("tool_name_absent", f"{where}.function.name 为空")
-                elif declared and name not in declared:
+                elif name not in declared:
+                    # ``tools`` 为空同样落这一条：契约是「在 tools 声明中」，
+                    # 空声明不等于「什么都算声明过」。
                     add("tool_undeclared",
-                        f"{where} 调用了未声明的工具 {name!r}")
+                        f"{where} 调用了未声明的工具 {name!r}"
+                        f"（tools 声明了 {len(declared)} 个）")
                 if not _arguments_ok(fn.get("arguments")):
                     add("arguments_not_object",
                         f"{where}.function.arguments 不能解析为 JSON 对象")

@@ -24,11 +24,14 @@ from typing import Any, Mapping, Sequence
 from trajectory_pipeline import toolcatalog
 from trajectory_pipeline.assembler.schema import (
     MISSING_OBSERVATION,
+    RATIONALE_ERA_PRE_ACTION,
     ActionView,
     OutcomeRef,
+    Rationale,
     Sample,
     SiteView,
     TOOL_SPECS_BY_SURFACE,
+    gate_of,
 )
 from trajectory_pipeline.evaluation.batch.asserts import (
     CLAUSE_NAMES,
@@ -51,6 +54,9 @@ from trajectory_pipeline.evaluation.trajectory_eval import gold as goldmod
 from trajectory_pipeline.evaluation.trajectory_eval import parse as parsemod
 from trajectory_pipeline.evaluation.trajectory_eval import report as rpt
 from trajectory_pipeline.evaluation.trajectory_eval import states
+from trajectory_pipeline.perception.base import Q
+from trajectory_pipeline.perception.llm_perceptor import LLMPerceptor
+from trajectory_pipeline.perception.rule_perceptor import RulePerceptor
 from trajectory_pipeline.evaluation.trajectory_eval import verify as verifymod
 from trajectory_pipeline.evaluation.trajectory_eval.record import (
     TrajectoryRecord,
@@ -74,8 +80,14 @@ def default_scorer_fingerprint(*, llm: str = "absent") -> str:
 
     ⚠️ 不是完整的内容哈希——那是评分器真源的事。这里只保证**报表能区分
     「同一批数据在 judge 在/不在时出的分」**，而这是本报告最容易被误读的一格。
+
+    v1 → v2：D-9 接线（assistant 思考投影成 rationale 并真跑闸门）+ D-9
+    ``not_evaluated`` 改记未核 5 档；站点分支改走生产同款判读链
+    （②③④ + ``decision_branch`` + 前置事实核）。旧报表的 D-9 恒
+    ``untestable``、站点几乎全 ``unresolved``，与 v2 的分布不可比，
+    必须靠版本号分开。
     """
-    return f"code:trajectory-eval-v1|llm:{llm}"
+    return f"code:trajectory-eval-v2|llm:{llm}"
 
 
 def _split_arguments(
@@ -120,6 +132,45 @@ def _user_prompt_of(messages: Sequence[Mapping[str, Any]]) -> str:
     return ""
 
 
+def _rationales_of(
+    messages: Sequence[Mapping[str, Any]], steps: Sequence[parsemod.Step],
+) -> tuple[Rationale, ...]:
+    """assistant 的思考文本 → 逐步 rationale（D-9 的输入）。
+
+    OpenAI 轨迹里「动作前动机」就是 assistant 发 ``tool_calls`` 时那条消息的
+    ``content``：P3 的 openai 视图把它原样放在这里（不混进 ``[动作]`` 前缀），
+    所以这一步**不解析、不拼接**，按 ``tool_call_id`` 原样取出。
+
+    ⚠️ 不能省略空条目：``gate_of`` 靠 ``status`` 区分「没写成」与「按设计不写」，
+    缺条会让后面的步骤整体前移一格（P2 侧 ``align_rationales`` 同款教训）。
+    外部轨迹没有基础设施步（P3 不渲染它们），所以这里不会产出 ``skipped``。
+    """
+    texts: dict[str, str] = {}
+    for message in messages:
+        if str(message.get("role") or "") != "assistant":
+            continue
+        text = str(message.get("content") or "").strip()
+        for call in message.get("tool_calls") or ():
+            if not isinstance(call, Mapping):
+                continue
+            call_id = str(call.get("id") or "").strip()
+            if call_id:
+                texts[call_id] = text
+    out: list[Rationale] = []
+    for step in steps:
+        text = texts.get(step.tool_call_id, "").strip()
+        if text:
+            out.append(Rationale(step_index=step.index, text=text))
+        else:
+            out.append(Rationale(
+                step_index=step.index,
+                text="",
+                status="empty",
+                reason="该步 assistant 没有思考文本",
+            ))
+    return tuple(out)
+
+
 def _trajectory_sample(
     record: TrajectoryRecord,
     steps: Sequence[parsemod.Step],
@@ -130,14 +181,34 @@ def _trajectory_sample(
     ``actions`` 与 ``observations`` **按位对齐**：没有回执的步用
     :data:`~trajectory_pipeline.assembler.schema.MISSING_OBSERVATION` 占位。
     跳过占位会让之后的每一次观察错位一格，而错位后的观察仍然「看起来正常」。
+
+    ``rationales`` / ``gate`` 也必须**真的**投进来：不投时 ``Sample.gate``
+    取默认 ``not_run``，D-9 对每一条外部轨迹都恒「闸门未运行」——
+    这一维就成了结构性不可达（``release_decision`` 永远出不了 ``go``）。
+    闸门用与 P2 同一份 :func:`~trajectory_pipeline.assembler.schema.gate_of`，
+    片名 + 用户原话同样进 ``exempt``（那是任务给的，不是模型从页面看的）。
     """
+    observations = tuple(
+        step.observation if step.observation else dict(MISSING_OBSERVATION)
+        for step in steps
+    )
+    user_prompt = _user_prompt_of(record.messages)
+    rationales = _rationales_of(record.messages, steps)
+    written = any(r.status == "written" for r in rationales)
+    gate = gate_of(
+        rationales,
+        action_tools=tuple(step.tool for step in steps),
+        observations=observations,
+        exempt=f"{record.title} {user_prompt}".strip(),
+        rationale_era=RATIONALE_ERA_PRE_ACTION,
+    )
     return Sample(
         sample_id=record.trajectory_id,
         task_id=record.task_id,
         title=record.title,
         system_prompt=_system_prompt_of(record.messages),
         tools=TOOL_SPECS_BY_SURFACE.get(surface, ()),
-        user_prompt=_user_prompt_of(record.messages),
+        user_prompt=user_prompt,
         provenance={
             "source": "trajectory_record",
             "trajectory_id": record.trajectory_id,
@@ -147,24 +218,37 @@ def _trajectory_sample(
             _action_view(step.tool, step.arguments, surface)
             for step in steps
         ),
-        observations=tuple(
-            step.observation if step.observation else dict(MISSING_OBSERVATION)
-            for step in steps
-        ),
+        observations=observations,
+        rationales=rationales,
+        gate=gate,
+        rationale_missing=not written,
+        rationale_era=RATIONALE_ERA_PRE_ACTION if written else "",
     )
+
+
+_BRANCH_QUESTION_OF_SOURCE: Mapping[str, str] = {
+    "IS_REACHABLE": Q.IS_REACHABLE,
+    "FIND_PLAY_CONTROL": Q.FIND_PLAY_CONTROL,
+    "PLAYER_OK": Q.PLAYER_OK,
+}
 
 
 def _site_view(
     record: TrajectoryRecord, unit: parsemod.SiteUnit, surface: str
 ) -> SiteView:
-    """``SiteUnit`` → ``SiteView``（评分器读的就是它）。"""
+    """``SiteUnit`` → ``SiteView``（评分器读的就是它）。
+
+    ``question`` 必须跟着判读链的来源走：D-5 用「分支 ↔ 判断点」核相容性，
+    传空串会被读成「记录点没传 decision」（缺件、按 G-9 记 5 档），
+    而我们明明知道这句话是哪道题问出来的。
+    """
     branch = unit.trajectory_branch
     outcome = OutcomeRef(
         url=unit.site_url,
         branch=branch,
         source="trajectory_eval",
         succeeded=branch is None,
-        question="",
+        question=_BRANCH_QUESTION_OF_SOURCE.get(unit.branch_source, ""),
         reached_play_page=bool(unit.play_page_url),
         site_url=unit.site_url,
         play_page_url=unit.play_page_url,
@@ -198,15 +282,21 @@ def _archive_of(
     record: TrajectoryRecord,
     units: Sequence[parsemod.SiteUnit],
     surface: str,
+    *,
+    steps: Sequence[parsemod.Step] = (),
 ) -> dict[str, Any]:
     """``TrajectoryRecord`` → ``assert_run`` 认的存档投影。
 
-    ⚠️ 动作只放进 ``visits[].steps``——同时放顶层 ``steps`` 会让 B-1 把同一个
-    动作数两次（分母翻倍而看报表的人看不出来）。
+    ⚠️ 每个动作**只放一处**：站点内的进 ``visits[].steps``，站点外的
+    （搜索页 goto / 点击搜索结果之前的动作）进顶层 ``steps``。放进哪一处
+    都只数一次；都不放会让 B-1 的分母悄悄漏掉搜索阶段的动作
+    （实测过：一条只有百度搜索的轨迹被读成「本批没有任何动作」）。
     """
     visits: list[dict[str, Any]] = []
     outcomes: list[dict[str, Any]] = []
+    site_indices: set[int] = set()
     for unit in units:
+        site_indices.update(range(unit.step_start, unit.step_end))
         site_obs = dict(unit.observations[0]) if unit.observations else {}
         player_obs = None
         if unit.play_page_url:
@@ -232,11 +322,25 @@ def _archive_of(
             "succeeded": unit.trajectory_branch is None,
             "reached_play_page": bool(unit.play_page_url),
         })
+    loose = [
+        {
+            "action": _action_dict(parsemod.ParsedAction(
+                step_index=step.index,
+                tool=step.tool,
+                arguments=step.arguments,
+                tool_call_id=step.tool_call_id,
+            ), surface),
+            "error": "",
+        }
+        for step in steps
+        if step.index not in site_indices
+    ]
     meta = record.meta if isinstance(record.meta, Mapping) else {}
     return {
         "task_id": record.task_id,
         "run_config": dict(meta.get("run_config") or {}),
         "candidates": list(meta.get("candidates") or []),
+        "steps": loose,
         "visits": visits,
         "outcomes": outcomes,
     }
@@ -244,10 +348,37 @@ def _archive_of(
 
 def _d10_state(gold: goldmod.GoldRow, branch: str | None) -> str:
     try:
-        return hard_agreement(gold.branch_or_success, branch or "").state
+        # None = 成功（与 P1 同口径）；空串会被等价类表当未知标签。
+        return hard_agreement(gold.branch_or_success, branch or "success").state
     except KeyError:
         # 标签没登记在等价类表 ⇒ 判不出（fail-closed，不猜一致/不一致）。
         return STATE_UNDETERMINED
+
+
+def _d9_item(verdict: Any) -> states.ItemState:
+    """D-9 verdict → 六态。**``not_evaluated`` 不落 ``untestable``。**
+
+    ``d9_scorer`` 对 ``not_evaluated`` 的契约是「成本控制跳过 / 本维不适用，
+    记 5 档、不扣分、不阻断出分」（rubric G-9），它给出的也是 ``score=5``。
+    照 :func:`states.item_of_verdict` 的通用映射落 ``untestable`` 会把
+    「不适用」读成「没有对象」，于是每条轨迹都恒 ``partial``、
+    ``release_decision`` 永远出不了 ``go``——D-9 就成了结构性不可达。
+
+    记 ``scored_unverified`` 而不是 ``scored``：语义层的 LLM 复检确实没跑，
+    报表必须能看出这一分是「未核的保守档」，不能冒充核过的分。
+    """
+    kind = str(getattr(verdict, "kind", "") or "")
+    if kind != "not_evaluated":
+        return states.item_of_verdict("D-9", verdict)
+    score = getattr(verdict, "score", None)
+    if score not in (4, 5):
+        score = 5
+    reasons = tuple(str(r) for r in (getattr(verdict, "reasons", ()) or ()))
+    return states.ItemState(
+        "D-9", states.SCORED_UNVERIFIED, score,
+        reasons + ("语义层未做 LLM 复检（闸门通过 / 本维不适用）——"
+                   "按 rubric G-9 记未核档，不阻断出分",),
+    )
 
 
 def _site_items(
@@ -577,16 +708,17 @@ def _asserts_of(
     matches: Sequence[goldmod.GoldMatch],
     d3_category: str | None,
     split: str,
+    steps: Sequence[parsemod.Step] = (),
 ) -> dict[str, Mapping[str, Any]]:
     """跑一个 run 的 B-1..B-5，并返回 JSON 形状的读数表。"""
-    archive = _archive_of(record, units, surface)
+    archive = _archive_of(record, units, surface, steps=steps)
     gold_rows: list[dict[str, Any]] = []
     for unit, match in zip(units, matches):
         if not match.usable:
             continue
         gold_rows.append({
             "golden": {"label": match.row.branch_or_success},
-            "code": {"branch": unit.trajectory_branch or ""},
+            "code": {"branch": unit.trajectory_branch or "success"},
         })
 
     d3_pairs: list[tuple[str, str]] = []
@@ -628,6 +760,19 @@ def _asserts_of(
             ],
         }
     return readings
+
+
+def _branch_perceptor(record: TrajectoryRecord, llm_client: Any) -> Any:
+    """站点分支判读链的感知器。
+
+    LLM 在链上就用生产同款 :class:`LLMPerceptor`（同一份 questions 注册表、
+    同一套 prompt 与 schema，片名按 task 注入）；没有 LLM 退回
+    :class:`RulePerceptor`——它只敢回答 ③④，其余如实 ``None``。
+    两条路都走 :func:`parse._derive_branch` 的同一套落账纪律。
+    """
+    if llm_client is not None:
+        return LLMPerceptor(llm_client, target_title=record.title)
+    return RulePerceptor()
 
 
 def evaluate_trajectories(
@@ -674,18 +819,32 @@ def evaluate_trajectories(
     fingerprint_text = scorer_fingerprint or default_scorer_fingerprint(
         llm="present" if llm_client is not None else "absent")
 
-    rows = tuple(
-        _evaluate_one(
-            r if isinstance(r, TrajectoryRecord) else parse_record(r),
-            gold=gold_set,
-            llm_client=llm_client,
-            split=split,
-            verifications=(verifications or {}).get(
-                r.trajectory_id if isinstance(r, TrajectoryRecord)
-                else str(r.get("trajectory_id") or "")) or {},
-        )
+    parsed_records = [
+        r if isinstance(r, TrajectoryRecord) else parse_record(r)
         for r in records
-    )
+    ]
+    ids = [r.trajectory_id for r in parsed_records]
+    duplicates = sorted({i for i in ids if i and ids.count(i) > 1})
+    if duplicates:
+        raise ValueError(
+            f"trajectory_id 重复：{duplicates}——同一 id 的两条运行不能并存于"
+            "一份报表（拆成两批或改用唯一 id）"
+        )
+
+    rows_list: list[rpt.TrajectoryReport] = []
+    for parsed in parsed_records:
+        try:
+            rows_list.append(_evaluate_one(
+                parsed,
+                gold=gold_set,
+                llm_client=llm_client,
+                split=split,
+                verifications=(
+                    (verifications or {}).get(parsed.trajectory_id) or {}),
+            ))
+        except Exception as exc:  # noqa: BLE001 —— 单条隔离，不许拖垮整批
+            rows_list.append(_crashed_row(parsed, exc))
+    rows = tuple(rows_list)
     return rpt.EvalReport(
         trajectories=rows,
         rubric_version=rubric,
@@ -726,7 +885,12 @@ def _evaluate_one(
     surface = record.surface
     steps = parsemod.steps_of(record.messages)
     units = parsemod.sites_of(
-        record.messages, trajectory_id=record.trajectory_id)
+        record.messages,
+        trajectory_id=record.trajectory_id,
+        # 站点分支判读链：与生产链同一份 questions / LLMPerceptor；
+        # 没有 LLM 时退回确定性规则版（能力边界如实 fail-closed）。
+        perceptor=_branch_perceptor(record, llm_client),
+    )
     sample = _trajectory_sample(record, steps, surface)
 
     d2 = score_d2(sample, llm_client=llm_client)
@@ -735,7 +899,7 @@ def _evaluate_one(
     sample_items: dict[str, states.ItemState] = {
         "D-2": states.item_of_verdict("D-2", d2),
         "D-3": states.item_of_verdict("D-3", d3),
-        "D-9": states.item_of_verdict("D-9", d9),
+        "D-9": _d9_item(d9),
     }
     d3_category = str(d3.category) if d3.category else None
 
@@ -795,13 +959,44 @@ def _evaluate_one(
         findings=findings,
         fatal=False,
         run_asserts=_asserts_of(
-            record, units, surface,
+            record, units, surface, steps=steps,
             matches=matches, d3_category=d3_category, split=split,
         ),
         sample_items=sample_items,
         sites=tuple(site_reports),
         veto=any(item.is_veto for item in all_items),
         notes=tuple(notes),
+    )
+
+
+def _crashed_row(
+    record: TrajectoryRecord, exc: Exception,
+) -> rpt.TrajectoryReport:
+    """评分后端异常 → 单条 fail-closed 行。
+
+    **不静默丢**（丢了会让分母悄悄变小），也**不让它拖垮整批**：本行落
+    ``invalid`` + fatal，放行结论因此一定是 ``pause``；异常类型与消息写进
+    findings，读报表的人能看出这不是轨迹结构问题。
+    """
+    detail = f"{type(exc).__name__}: {exc}"
+    return rpt.TrajectoryReport(
+        trajectory_id=record.trajectory_id or "(missing)",
+        task_id=record.task_id,
+        status=states.STATUS_INVALID,
+        findings=(
+            {"code": "evaluation_backend_error", "detail": detail,
+             "fatal": True},
+        ),
+        fatal=True,
+        sample_items={
+            dim: states.ItemState(
+                dim, states.INVALID, None, (f"评分后端异常：{detail}",))
+            for dim in SAMPLE_DIMENSIONS
+        },
+        notes=(
+            "评分后端异常，本行按 fail-closed 落 invalid（不静默丢弃）；"
+            "同批其它轨迹照常评估",
+        ),
     )
 
 
