@@ -1,3 +1,7 @@
+#### 项目归档
+##### 架构调整新项目地址
+https://github.com/reesn00/trajectory_data_engineering
+
 # trajectory_pipeline · Agent 轨迹合成管线
 
 采集**可归因**的 Agent 浏览器操作轨迹，产出训练工具调用智能体的样本。当前场景是在线视频：用户想看某部作品，agent 要找到能正常播放的网址。
