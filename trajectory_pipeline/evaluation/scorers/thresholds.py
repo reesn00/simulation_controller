@@ -98,10 +98,7 @@ THRESHOLDS: dict[str, dict[str, Any]] = {
             "放宽至 0.02（owner 2026-10-25 裁定，D-C6 阈值变更）——认可 v13 "
             "两处类回归均在容差内：NO_PLAY_RESOURCE -0.011、UNKNOWN -0.010"
         ),
-        "where": (
-            "evaluation/calibration/verify.py",
-            "evaluation/calibration/gate.py",
-        ),
+        "where": ("orchestration/plugins/golden_loop.py",),
     },
     "t1_eq_class_rate": {
         "value": 0.10,

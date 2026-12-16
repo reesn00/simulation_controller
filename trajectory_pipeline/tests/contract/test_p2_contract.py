@@ -864,7 +864,7 @@ def _real_archives() -> list[Path]:
 # ── P2 契约文档 ↔ 代码 双向核对 ───────────────────────────────────
 
 
-DOC = PKG.parent / "docs" / "contracts" / "P2-sample.md"
+DOC = PKG.parent / "docs" / "01-架构总览.md"
 
 
 class Test契约文档不是摆设:
@@ -883,7 +883,7 @@ class Test契约文档不是摆设:
     @pytest.fixture(scope="class")
     def doc_text():
         assert DOC.exists(), f"{DOC} 不存在——P2 字段级契约是模块 5 的交付物之一"
-        return DOC.read_text(encoding="utf-8")
+        return DOC.read_text(encoding="utf-8").split("### P2 样本\n", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
 
     @staticmethod
     @pytest.fixture(scope="class")
@@ -966,7 +966,7 @@ class Test中间页不进样本契约:
     @pytest.fixture(scope="class")
     def doc_text():
         assert DOC.exists(), f"{DOC} 不存在"
-        return DOC.read_text(encoding="utf-8")
+        return DOC.read_text(encoding="utf-8").split("### P2 样本\n", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
 
     def test_代码确实不收中间页(self):
         from trajectory_pipeline.assembler.schema import _units_of

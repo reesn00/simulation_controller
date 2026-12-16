@@ -86,11 +86,9 @@ v16 实测（**调参池 128 条** D-10 行）：真一致 75 · 双方都没结
 
 from __future__ import annotations
 
-import argparse
 import json
 import pathlib
-import sys
-from typing import Any, Iterable, Mapping, NamedTuple, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from trajectory_pipeline.evaluation.calibration.snapshot import (
     HARD_DIM,
@@ -99,7 +97,6 @@ from trajectory_pipeline.evaluation.calibration.snapshot import (
     iter_site_rows,
 )
 from trajectory_pipeline.evaluation.golden.alignment import (
-    DETAIL_LABEL_MISMATCH,
     SIDE_BOTH,
     SIDE_GOLD,
     SIDE_MISSING,
@@ -107,8 +104,6 @@ from trajectory_pipeline.evaluation.golden.alignment import (
     STATE_AGREE,
     STATE_DISAGREE,
     STATE_UNDETERMINED,
-    HardAgreement,
-    equiv_class,
     hard_agreement,
     is_conclusive,
     is_equivalent,
@@ -206,7 +201,7 @@ def load_frozen_rows(
 ) -> list[dict[str, Any]]:
     """读某冻结版本的三档行（按 :data:`SPLIT_FILES` 读，标注 ``__split__``）。
 
-    与 ``golden/builder.py`` 的 ``cmd_agreement`` 同源：同样的档位常量
+    与 ``golden/builder.py`` 的 ``run_agreement`` 同源：同样的档位常量
     （:mod:`...golden.splits`）、同样的 ``__split__`` 标注、同样的「档文件
     不存在就跳过」（老版本没有 ``regression.jsonl``）。
     """
@@ -312,7 +307,7 @@ def site_rows_of(
     """**站点级已标注行** + 被排除的行数。
 
     判据走 :func:`...calibration.snapshot.iter_site_rows`——**同一处**
-    （快照与 ``golden/builder.py::cmd_agreement`` 都用它），不在这儿再抄
+    （快照与 ``golden/builder.py::run_agreement`` 都用它），不在这儿再抄
     一份 ``source_kind != "p2_sample" and golden``。
 
     ⚠️ **口径必须与 builder 的 ``site`` 逐行一致**：D-10 的分母是「站点级
@@ -521,13 +516,13 @@ def legacy_recompute(
     *,
     success_label: str,
 ) -> dict[str, dict[str, Any]]:
-    """**从原始行重算现口径**（照抄 ``golden/builder.py::cmd_agreement`` 的公式）。
+    """**从原始行重算现口径**（照抄 ``golden/builder.py::run_agreement`` 的公式）。
 
     这一步是**自检**：本模块的「现口径」列是从快照派生的，而上岗线绑的
-    是 ``cmd_agreement`` 报的数。两边必须逐字相等——不等就说明快照与
+    是 ``run_agreement`` 报的数。两边必须逐字相等——不等就说明快照与
     builder 已经对不上了（那本身就是个要报的问题）。
 
-    公式与 ``cmd_agreement`` 逐字一致：
+    公式与 ``run_agreement`` 逐字一致：
     ``is_equivalent(gold_label or success_label, code.branch or success_label)``，
     分母 = 站点级已标注行（``source_kind != "p2_sample"`` 且有 ``golden``）。
     ``success_label`` 取自**快照自己的 meta**（不是另抄一个字面量）——
@@ -744,7 +739,7 @@ def self_check(
 ) -> dict[str, Any]:
     """快照派生的「现口径」列 vs 从原始行重算的现口径——逐档比对。
 
-    不一致 ⇒ 快照与 ``cmd_agreement`` 已经对不上（快照是回归基线，
+    不一致 ⇒ 快照与 ``run_agreement`` 已经对不上（快照是回归基线，
     对不上就是**基线要重算**的信号），读数必须把这件事摆出来。
     """
     checks: list[dict[str, Any]] = []
@@ -959,7 +954,7 @@ def render_text(report: Mapping[str, Any]) -> str:
                 f"  重算 {got['agreed']}/{got['n']}"
             )
         lines.append(
-            "（✓ = 现口径列与 golden/builder.py 的 cmd_agreement 逐字一致；"
+            "（✓ = 现口径列与 golden/builder.py 的 run_agreement 逐字一致；"
             f"不等说明快照与 builder 已对不上）{scope_note}"
         )
     head = report.get("headline") or {}
@@ -1093,117 +1088,3 @@ def render_text(report: Mapping[str, Any]) -> str:
                     "金标有结论——两侧都没判出来的那部分另算"
                 )
     return "\n".join(lines)
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-
-def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
-        prog="python -m trajectory_pipeline.evaluation.calibration.d10_readout",
-        description=(
-            "D-10 三态口径只读读数：把「代码弃权」与「真冲突」分开报。"
-            "不改冻结档、不改 rubric 版本、不写任何产物。"
-        ),
-    )
-    ap.add_argument(
-        "--golden-root",
-        default=str(GOLDEN_ROOT),
-        help="黄金集根目录（默认 %(default)s）",
-    )
-    ap.add_argument(
-        "--version",
-        type=int,
-        default=0,
-        help="冻结版本号；不给 = versions.jsonl 里的最新一版",
-    )
-    ap.add_argument(
-        "--snapshot",
-        default="",
-        help=(
-            "快照路径；不给 = <pipeline-root>/calibration/v{version}/snapshot.json。"
-            "worktree 里 output/ 是空的，需要显式指到主树的产物路径"
-        ),
-    )
-    ap.add_argument(
-        "--pipeline-root",
-        default=str(PIPELINE_ROOT),
-        help="产物根目录（默认 %(default)s）",
-    )
-    ap.add_argument(
-        "--json",
-        action="store_true",
-        help="输出 JSON（默认人读表格）",
-    )
-    ap.add_argument(
-        "--with-rows",
-        action="store_true",
-        help="JSON 里带上逐行明细（默认不带）",
-    )
-    ap.add_argument(
-        "--show-sealed",
-        action="store_true",
-        help=(
-            "**破封**：把持有集（D-C5）/ 回归集（D-C8）的读数也展开。"
-            "默认不展开——封存面是冻结的对比基准，看一眼就回不去"
-            "（读过 = 拿封存面调参）。开了只作**展示**，**不进任何判定**"
-        ),
-    )
-    return ap
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    args = build_parser().parse_args(argv)
-
-    golden_root = pathlib.Path(args.golden_root)
-    version = args.version or latest_version(golden_root)
-    snapshot_path = (
-        pathlib.Path(args.snapshot)
-        if args.snapshot
-        else pathlib.Path(args.pipeline_root) / "calibration" / f"v{version}" / "snapshot.json"
-    )
-
-    try:
-        rows = load_frozen_rows(golden_root, version)
-        snapshot = load_snapshot(snapshot_path)
-        facts = snapshot_facts(snapshot, version=version)
-        views = classify_rows(rows, snapshot)
-        report = summarize(
-            views,
-            version=version,
-            snapshot_path=snapshot_path,
-            golden_root=golden_root,
-            rows=rows,
-            success_label=facts["success_label"],
-            sealed=bool(args.show_sealed),
-        )
-        report["meta"].update(
-            {
-                "rubric_version": facts["rubric_version"],
-                "evaluator_version": facts["evaluator_version"],
-                "code_version": facts["code_version"],
-                "snapshot_schema_version": facts["schema_version"],
-                "success_label": facts["success_label"],
-            }
-        )
-    except ReadoutError as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        return 2
-
-    if args.with_rows:
-        report["rows"] = list(views)
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-    else:
-        print(render_text(report))
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

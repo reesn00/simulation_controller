@@ -18,11 +18,9 @@
 
 from __future__ import annotations
 
-import argparse
 import datetime as _dt
 import json
 import pathlib
-import sys
 from typing import Any, Mapping, Sequence
 
 from trajectory_pipeline.evaluation.calibration import buckets as buckets_mod
@@ -400,11 +398,6 @@ def _same_triage(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
     return all(a.get(f) == b.get(f) for f in ("bucket", "triage_by", "triage_evidence"))
 
 
-# --------------------------------------------------------------------------
-# CLI
-# --------------------------------------------------------------------------
-
-
 def summarize(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     by_bucket: dict[str, int] = {}
     by_loop: dict[str, int] = {}
@@ -419,125 +412,6 @@ def summarize(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
         "by_loop": dict(sorted(by_loop.items())),
         "untriaged": sum(1 for r in rows if not r.get("bucket")),
     }
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    ap = argparse.ArgumentParser(
-        prog="triage",
-        description=(
-            "分诊档校验 / 追加（方案 16 C-05）：六桶封闭集 + 理由必填 + "
-            "bucket 只能人填（D-C2 / D-C3）"
-        ),
-    )
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    p_check = sub.add_parser("check", help="校验分诊档并打印桶分布")
-    p_check.add_argument(
-        "paths", nargs="*", default=None,
-        help=f"分诊档路径（缺省 {DEFAULT_TRIAGE_FILE}）",
-    )
-
-    p_add = sub.add_parser("add", help="追加一条分诊（默认 dry-run）")
-    p_add.add_argument("--golden-id", required=True)
-    p_add.add_argument("--dimension", required=True, help="d10 或软维度名")
-    p_add.add_argument("--bucket", required=True,
-                       help=f"六桶之一：{', '.join(buckets_mod.BUCKETS)}")
-    p_add.add_argument("--by", required=True, help="分诊人 id（机器身份会被拒绝）")
-    p_add.add_argument("--evidence", required=True,
-                       help="为什么**不是别的桶**（必填）")
-    p_add.add_argument("--path", default="", help=f"分诊档（缺省 {DEFAULT_TRIAGE_FILE}）")
-    p_add.add_argument("--replace", action="store_true",
-                       help="覆盖已有桶（默认拒绝；旧值仍留在版本控制历史里）")
-    p_add.add_argument("--apply", action="store_true", help="真写盘（默认 dry-run）")
-
-    p_imp = sub.add_parser(
-        "import",
-        help="批量导入人填工作表（worklist build 产出的 worksheet.jsonl）",
-    )
-    p_imp.add_argument("worksheet", help="工作表路径")
-    p_imp.add_argument("--path", default="", help=f"分诊档（缺省 {DEFAULT_TRIAGE_FILE}）")
-    p_imp.add_argument("--replace", action="store_true",
-                       help="覆盖已有桶（默认拒绝；旧值仍留在版本控制历史里）")
-    p_imp.add_argument("--apply", action="store_true", help="真写盘（默认 dry-run）")
-    args = ap.parse_args(argv)
-
-    try:
-        if args.cmd == "check":
-            paths = args.paths if args.paths else [str(DEFAULT_TRIAGE_FILE)]
-            # 缺省档不存在 → 退 2：**0 行不是"一切正常"**（09 号纪律，
-            # 与 evaluation.cli 在 0 数据下不报警是同一类坑）
-            rows = load_triage(paths)
-            assert rows is not None
-            info = summarize(rows)
-            print(f"分诊档 {len(paths)} 份 · 共 {info['n']} 行")
-            for bucket in buckets_mod.BUCKETS:
-                n = info["by_bucket"].get(bucket, 0)
-                mark = "（只能人填）" if buckets_mod.is_human_only(bucket) else ""
-                print(f"  {bucket:<18}{n:>4}  {buckets_mod.owner_of(bucket)}{mark}")
-            print(f"  按回路：{info['by_loop']}")
-            if info["untriaged"]:
-                print(f"  ⚠ 有 {info['untriaged']} 行没有桶（fail-closed 的空桶）")
-            return 0
-
-        if args.cmd == "import":
-            imported = import_worksheet(
-                args.worksheet,
-                target=args.path or None,
-                apply=args.apply,
-                replace=args.replace,
-            )
-            info = summarize(imported["rows"])
-            print(
-                f"{'已写' if imported['applied'] else '（dry-run）拟写'} "
-                f"{imported['path']}：新增 {imported['added']} / "
-                f"覆盖 {imported['replaced']} / 跳过 {imported['skipped']}，"
-                f"共 {info['n']} 行"
-            )
-            print(f"  按桶：{info['by_bucket']}")
-            print(f"  按回路：{info['by_loop']}")
-            return 0
-
-        result = add_rows(
-            [{
-                "golden_id": args.golden_id,
-                "dimension": args.dimension,
-                "bucket": args.bucket,
-                "triage_by": args.by,
-                "triage_evidence": args.evidence,
-            }],
-            path=args.path or None,
-            apply=args.apply,
-            replace=args.replace,
-        )
-    except TriageError as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        print(
-            "退出码 2（输入不合法）：这不是「驳回」，是分诊档本身没通过校验",
-            file=sys.stderr,
-        )
-        return 2
-
-    wanted = (args.golden_id, args.dimension)
-    shown = next(
-        (r for r in result["rows"] if _key(r) == wanted), None
-    )
-    print(json.dumps(shown, ensure_ascii=False, indent=1))
-    if result["applied"]:
-        print(
-            f"→ 已写 {result['path']}（新增 {result['added']} / "
-            f"覆盖 {result['replaced']} / 跳过 {result['skipped']}）"
-        )
-    else:
-        print(f"（dry-run）加 --apply 才落盘 → {result['path']}")
-    return 0
-
-
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
 
 
 __all__ = [
@@ -555,7 +429,6 @@ __all__ = [
     "import_worksheet",
     "incomplete",
     "load_triage",
-    "main",
     "read_rows",
     "strip_row",
     "summarize",

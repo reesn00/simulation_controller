@@ -22,11 +22,23 @@
 from __future__ import annotations
 
 import json
-import os
 import pathlib
+import time
 from typing import Any
 
-__all__ = ["write_text_atomic", "write_json_atomic"]
+__all__ = ["replace_snapshot", "write_text_atomic", "write_json_atomic"]
+
+
+def replace_snapshot(tmp: pathlib.Path, path: pathlib.Path) -> None:
+    """Retry only a transient Windows sharing violation on the same snapshot."""
+    for attempt in range(5):
+        try:
+            tmp.replace(path)
+            return
+        except PermissionError as exc:
+            if getattr(exc, "winerror", None) not in {5, 32, 33} or attempt == 4:
+                raise
+            time.sleep(0.025 * 2**attempt)
 
 
 def write_text_atomic(path: pathlib.Path | str, payload: str) -> pathlib.Path:
@@ -37,9 +49,11 @@ def write_text_atomic(path: pathlib.Path | str, payload: str) -> pathlib.Path:
     p = pathlib.Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_suffix(p.suffix + ".tmp")
+    if tmp.is_symlink() or p.is_symlink():
+        raise ValueError("Invalid atomic output path")
     try:
         tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, p)          # 同目录内原子替换
+        replace_snapshot(tmp, p)
     finally:
         if tmp.exists():            # replace 失败时别留半个文件
             tmp.unlink(missing_ok=True)

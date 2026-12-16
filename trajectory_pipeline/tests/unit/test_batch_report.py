@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
 
@@ -283,12 +284,7 @@ def test_agreement落盘batch_asserts_与快照同目录(tmp_path):
         json.dumps(_archive(), ensure_ascii=False), encoding="utf-8"
     )
     out_root = tmp_path / "calibration"
-    rc = builder.main([
-        "--golden-root", str(golden_root),
-        "agreement", "--version", "3",
-        "--emit-disagreements", str(out_root),
-        "--p2-root", str(p2_root),
-    ])
+    rc = exercise(builder.run_agreement, golden_root=golden_root, version=3, emit_disagreements=out_root, p2_root=p2_root)[0]
     assert rc == 0
     vdir = out_root / "v3"
     assert (vdir / "snapshot.json").exists()
@@ -312,11 +308,7 @@ def test_批次断言出不来时_不留下半份产物(tmp_path):
     vdir = golden_root / "v3"
     _write_jsonl(vdir / "calibration.jsonl", [{**_row("s1"), "run_id": ""}])
     out_root = tmp_path / "calibration"
-    rc = builder.main([
-        "--golden-root", str(golden_root),
-        "agreement", "--version", "3",
-        "--emit-disagreements", str(out_root),
-    ])
+    rc = exercise(builder.run_agreement, golden_root=golden_root, version=3, emit_disagreements=out_root)[0]
     assert rc == 2
     assert not (out_root / "v3" / "snapshot.json").exists()
 
@@ -330,15 +322,9 @@ def test_快照已存在时_批次断言同样不静默覆盖(tmp_path):
         json.dumps(_archive(), ensure_ascii=False), encoding="utf-8"
     )
     out_root = tmp_path / "calibration"
-    argv = [
-        "--golden-root", str(golden_root),
-        "agreement", "--version", "3",
-        "--emit-disagreements", str(out_root),
-        "--p2-root", str(p2_root),
-    ]
-    assert builder.main(argv) == 0
+    assert exercise(builder.run_agreement, golden_root=golden_root, version=3, emit_disagreements=out_root, p2_root=p2_root)[0] == 0
     batch_path = out_root / "v3" / batch_report.BATCH_ASSERTS_FILE
     first = batch_path.read_bytes()
     # 第二次：快照已存在 ⇒ 整条 emit 拒绝（不是安静地只改批次断言）
-    assert builder.main(argv) == 2
+    assert exercise(builder.run_agreement, golden_root=golden_root, version=3, emit_disagreements=out_root, p2_root=p2_root)[0] == 2
     assert batch_path.read_bytes() == first

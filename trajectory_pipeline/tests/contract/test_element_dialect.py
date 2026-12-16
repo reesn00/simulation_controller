@@ -38,7 +38,7 @@ import pytest
 
 from trajectory_pipeline import toolcatalog
 from trajectory_pipeline.assembler import observation_view
-from trajectory_pipeline.assembler.builder import samples_dir
+from trajectory_pipeline.tests.contract.persisted_samples import persisted_samples
 from trajectory_pipeline.common.elements import (
     ELEMENT_KEYS,
     ELEMENT_VOCAB_ARIA_ROLE,
@@ -406,7 +406,7 @@ class Test逐面口径:
         ⚠️ 没记 ``tool_surface`` 的样本（2026-10-20 之前建的）算默认面——
         那批样本真实跑出来的就是它，不是「缺信息就往新面上靠」。
         """
-        files = sorted(samples_dir().glob("*.json"))
+        files = persisted_samples()
         if not files:
             pytest.skip("没有 P2 样本（output/pipeline/samples/ 是产物目录）")
         for path in files:

@@ -22,25 +22,14 @@
 7. **刷空仅告警不报错**：candidates 的 code 与冻结行完全一致 ⇒ 退 0 + stderr 告警。
 """
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 from trajectory_pipeline.evaluation.golden import builder
 
 
 # ── 工具 ────────────────────────────────────────────────────
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        try:
-            rc = builder.main(argv)
-        except SystemExit as exc:  # pragma: no cover
-            rc = int(exc.code or 0)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _dump(path: pathlib.Path, rows: list[dict]) -> None:
@@ -163,9 +152,7 @@ def test_继承式冻结把重采的新分支带进新版本(tmp_path):
             _cand("r1"),
         ],
     )
-    rc, out, _ = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-code"]
-    )
+    rc, out, _ = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True)
     assert rc == 0, out
     v8 = root / "v8"
     rows = {r["golden_id"]: r for r in _read(v8 / "calibration.jsonl")}
@@ -207,9 +194,7 @@ def test_改code不重切回归集_成员不变且内容未变则指纹不变(tm
         [_cand("g1", code={"branch": "blocked"})]
         + _others("g2", "g3", "g4", "g5", "r1"),
     )
-    _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-code"]
-    )
+    exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True)
     v7reg = _read(root / "v7" / "regression.jsonl")
     v8reg = _read(root / "v8" / "regression.jsonl")
     # C-17：回归集成员与顺序不变（不重切）
@@ -235,9 +220,7 @@ def test_回归集内容变则指纹跟着变(tmp_path):
         + _others("g2", "g3", "g4", "g5")
         + [_cand("r1", code={"branch": "subscription_wall"})],
     )
-    rc, _, _ = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-code"]
-    )
+    rc, _, _ = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True)
     assert rc == 0
     v8reg = _read(root / "v8" / "regression.jsonl")
     old_fp = json.loads((root / "v7" / "manifest.json").read_text(encoding="utf-8"))[
@@ -252,7 +235,7 @@ def test_回归集内容变则指纹跟着变(tmp_path):
 
 
 def test_refresh_code必须配from_version():
-    rc, _, err = _run(["freeze", "--refresh-code"])
+    rc, _, err = exercise(builder.run_freeze, refresh_code=True, golden_root=builder.GOLDEN_ROOT)
     assert rc == 2
     assert "--from-version" in err
 
@@ -264,9 +247,7 @@ def test_候选缺id则退2且不写任何文件(tmp_path):
         root / builder.CANDIDATES_FILE,
         [_cand("g1"), _cand("g2"), _cand("g4"), _cand("g5"), _cand("r1")],
     )
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-code"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True)
     assert rc == 2
     assert "g3" in err
     assert "不刷新" in err
@@ -279,9 +260,7 @@ def test_候选缺code而冻结行有code则退2(tmp_path):
         root / builder.CANDIDATES_FILE,
         [_cand("g1", code=None)] + _others("g2", "g3", "g4", "g5", "r1"),
     )
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-code"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True)
     assert rc == 2
     assert "g1" in err
     assert "没有 code" in err
@@ -290,9 +269,7 @@ def test_候选缺code而冻结行有code则退2(tmp_path):
 
 def test_code没变时仅告警不报错(tmp_path):
     root = _fixture(tmp_path)  # candidates 的 code 与冻结行完全一致
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-code"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True)
     assert rc == 0
     assert "没重挂到任何变化" in err
     manifest = json.loads((root / "v8" / "manifest.json").read_text(encoding="utf-8"))
@@ -307,9 +284,7 @@ def test_重挂后仍然逐行可比(tmp_path):
         [_cand("g1", code={"branch": "blocked"})]
         + _others("g2", "g3", "g4", "g5", "r1"),
     )
-    _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-code"]
-    )
+    exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True)
     for split in ("calibration", "holdout", "regression"):
         old = _read(root / "v7" / f"{split}.jsonl")
         new = _read(root / "v8" / f"{split}.jsonl")
@@ -323,9 +298,7 @@ def test_refresh_code不改尺子_holdout_runs不归零(tmp_path):
         [_cand("g1", code={"branch": "blocked"})]
         + _others("g2", "g3", "g4", "g5", "r1"),
     )
-    rc, _, _ = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-code"]
-    )
+    rc, _, _ = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True)
     assert rc == 0
     manifest = json.loads((root / "v8" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["holdout_runs"] == 3  # 继承式重冻结不许把封存计数归零
@@ -350,17 +323,7 @@ def test_轨迹级code为null不报错(tmp_path):
         + _others("g2", "g3", "g4", "g5", "r1")
         + [_cand("p2", code=None)],
     )
-    rc, out, err = _run(
-        [
-            "--golden-root",
-            str(root),
-            "freeze",
-            "--from-version",
-            "7",
-            "--refresh-code",
-            "--force",
-        ]
-    )
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True, force=True)
     assert rc == 0, (out, err)
     rows = {r["golden_id"]: r for r in _read(root / "v8" / "holdout.jsonl")}
     assert rows["p2"]["code"] is None
@@ -380,7 +343,7 @@ def test_没加refresh_code时code不跟着走(tmp_path):
         [_cand("g1", code={"branch": "blocked"})]
         + _others("g2", "g3", "g4", "g5", "r1"),
     )
-    rc, _, _ = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, _, _ = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 0
     rows = _read(root / "v8" / "calibration.jsonl")
     assert rows[0]["code"]["branch"] == "success"  # 重采的新分支没跟过来
@@ -396,17 +359,7 @@ def test_与refresh_scores组合各刷各的(tmp_path):
         [_cand("g1", code={"branch": "blocked"})]
         + _others("g2", "g3", "g4", "g5", "r1"),
     )
-    rc, out, err = _run(
-        [
-            "--golden-root",
-            str(root),
-            "freeze",
-            "--from-version",
-            "7",
-            "--refresh-code",
-            "--refresh-scores",
-        ]
-    )
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_code=True, refresh_scores=True)
     assert rc == 0, (out, err)
     row = _read(root / "v8" / "calibration.jsonl")[0]
     assert row["code"]["branch"] == "blocked"

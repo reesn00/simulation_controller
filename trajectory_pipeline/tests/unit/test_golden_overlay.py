@@ -17,10 +17,10 @@ S1 修的是一件事：**「评分器弃权」与「压根没测」在快照里
 所以这里不需要改下游，只需要锁住「键齐全」这个约定。
 """
 
+from trajectory_pipeline.tests.golden_services import exercise
 import io
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -67,13 +67,6 @@ def _read_jsonl(path: pathlib.Path) -> list[dict]:
     ]
 
 
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        rc = builder.main(argv)
-    return rc, out.getvalue(), err.getvalue()
-
-
 def _scores(**by_dim) -> list[dict]:
     """造 ``_score_one`` 的返回形状（四维各一条，弃权为 ``None``）。"""
     return [
@@ -113,9 +106,7 @@ def test_弃权维度写null不删键(tmp_path, stub_scorer):
     root = tmp_path / "golden"
     _write_jsonl(root / builder.CANDIDATES_FILE, [_cand("g1")])
 
-    rc, out, err = _run([
-        "--golden-root", str(root), "overlay-scout",
-    ])
+    rc, out, err = exercise(builder.run_overlay_scout, golden_root=root, no_llm=False)
     assert rc == 0, (out, err)
 
     row = _read_jsonl(root / builder.CANDIDATES_FILE)[0]
@@ -134,7 +125,7 @@ def test_四维全弃权也要留四个键(tmp_path, stub_scorer):
     root = tmp_path / "golden"
     _write_jsonl(root / builder.CANDIDATES_FILE, [_cand("g1")])
 
-    assert _run(["--golden-root", str(root), "overlay-scout"])[0] == 0
+    assert exercise(builder.run_overlay_scout, golden_root=root, no_llm=False)[0] == 0
 
     row = _read_jsonl(root / builder.CANDIDATES_FILE)[0]
     assert set(row["dimension_scores"]) == {"d2", "d4", "d5", "d6"}
@@ -150,7 +141,7 @@ def test_没样本留空dict(tmp_path, stub_scorer):
     root = tmp_path / "golden"
     _write_jsonl(root / builder.CANDIDATES_FILE, [_cand("g1")])
 
-    assert _run(["--golden-root", str(root), "overlay-scout"])[0] == 0
+    assert exercise(builder.run_overlay_scout, golden_root=root, no_llm=False)[0] == 0
 
     row = _read_jsonl(root / builder.CANDIDATES_FILE)[0]
     assert row["dimension_scores"] == {}
@@ -167,7 +158,7 @@ def test_负样本池单独标状态(tmp_path, stub_scorer):
         [_cand("g1", source_kind="negative_pool")],
     )
 
-    assert _run(["--golden-root", str(root), "overlay-scout"])[0] == 0
+    assert exercise(builder.run_overlay_scout, golden_root=root, no_llm=False)[0] == 0
 
     row = _read_jsonl(root / builder.CANDIDATES_FILE)[0]
     assert row["status"] == "negative_pool_no_sample"
@@ -183,7 +174,7 @@ def test_没样本不许留着上一轮的旧分数(tmp_path, stub_scorer):
         [_cand("g1", dims={"d5": 5})],
     )
 
-    assert _run(["--golden-root", str(root), "overlay-scout"])[0] == 0
+    assert exercise(builder.run_overlay_scout, golden_root=root, no_llm=False)[0] == 0
 
     row = _read_jsonl(root / builder.CANDIDATES_FILE)[0]
     assert row["dimension_scores"] == {}
@@ -200,7 +191,7 @@ def test_原有字段一格不动(tmp_path, stub_scorer):
     before = _cand("g1")
     _write_jsonl(root / builder.CANDIDATES_FILE, [before])
 
-    assert _run(["--golden-root", str(root), "overlay-scout"])[0] == 0
+    assert exercise(builder.run_overlay_scout, golden_root=root, no_llm=False)[0] == 0
 
     after = _read_jsonl(root / builder.CANDIDATES_FILE)[0]
     for key in ("code", "golden", "retest", "url", "task_id", "run_id", "source_kind"):
@@ -217,9 +208,7 @@ def test_报表把弃权算进分布(tmp_path, stub_scorer):
     root = tmp_path / "golden"
     _write_jsonl(root / builder.CANDIDATES_FILE, [_cand("g1")])
 
-    rc, out, err = _run([
-        "--golden-root", str(root), "overlay-scout", "--dry-run",
-    ])
+    rc, out, err = exercise(builder.run_overlay_scout, golden_root=root, dry_run=True, no_llm=False)
     assert rc == 0, (out, err)
     assert "None" in out
     assert "d5" in out
@@ -231,9 +220,7 @@ def test_dry_run不落盘(tmp_path, stub_scorer):
     _write_jsonl(root / builder.CANDIDATES_FILE, [_cand("g1")])
     before = (root / builder.CANDIDATES_FILE).read_text(encoding="utf-8")
 
-    assert _run([
-        "--golden-root", str(root), "overlay-scout", "--dry-run",
-    ])[0] == 0
+    assert exercise(builder.run_overlay_scout, golden_root=root, dry_run=True, no_llm=False)[0] == 0
     assert (root / builder.CANDIDATES_FILE).read_text(encoding="utf-8") == before
 
 
@@ -265,7 +252,7 @@ def test_配了env就建客户端并传进评分器(tmp_path, monkeypatch):
 
     root = tmp_path / "golden"
     _write_jsonl(root / builder.CANDIDATES_FILE, [_cand("g1")])
-    rc, out, err = _run(["--golden-root", str(root), "overlay-scout"])
+    rc, out, err = exercise(builder.run_overlay_scout, golden_root=root, no_llm=False)
     assert rc == 0, (out, err)
     assert seen["client"] is not None
     row = _read_jsonl(root / builder.CANDIDATES_FILE)[0]
@@ -277,7 +264,7 @@ def test_半配env退2而不是静默空跑(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("TRAJECTORY_LLM_BASE_URL", "http://127.0.0.1:9/v1")
     root = tmp_path / "golden"
     _write_jsonl(root / builder.CANDIDATES_FILE, [_cand("g1")])
-    rc, out, err = _run(["--golden-root", str(root), "overlay-scout"])
+    rc, out, err = exercise(builder.run_overlay_scout, golden_root=root, no_llm=False)
     assert rc == 2, (out, err)
     assert "LLM 配置错误" in err
 
@@ -287,9 +274,7 @@ def test_no_llm显式关闭并继续(tmp_path, monkeypatch, stub_scorer):
     stub_scorer(_scores(d2=None, d4=5, d5=5, d6=5))
     root = tmp_path / "golden"
     _write_jsonl(root / builder.CANDIDATES_FILE, [_cand("g1")])
-    rc, out, err = _run([
-        "--golden-root", str(root), "overlay-scout", "--no-llm",
-    ])
+    rc, out, err = exercise(builder.run_overlay_scout, golden_root=root, no_llm=True)
     assert rc == 0, (out, err)
     assert "--no-llm" in err
     row = _read_jsonl(root / builder.CANDIDATES_FILE)[0]

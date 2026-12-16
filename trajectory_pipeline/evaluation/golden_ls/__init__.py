@@ -27,7 +27,6 @@ storage.task_views}``——**不含** ``executor`` / ``evaluation.golden.*`` /
 :mod:`~.report`              推送计划的读数（分档 / 一致率 / 可得率 / 变更分布）
 :mod:`~.projects`            版本 → LS 项目的本地台账（append-only）
 :mod:`~.verdicts`            LS 侧裁定的导出（**两套署名分列**，裁定④）
-:mod:`~.cli`                 命令行入口
 ===========================  ==================================================
 
 ⚠️ **模块不叫 ``annotations``**：本文件第 43 行的
@@ -50,7 +49,6 @@ storage.task_views}``——**不含** ``executor`` / ``evaluation.golden.*`` /
 from __future__ import annotations
 
 __all__ = [
-    "cli",
     "dataset",
     "diff",
     "exporter",

@@ -30,12 +30,10 @@ camoufox 8 个被拦**。于是「pred 说 blocked」可能根本不是在说站
    是两个文件——混在一起就只能靠过滤找，拦截笔数就没人直接数得出来。
 """
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
-import pytest
 
 from trajectory_pipeline.evaluation import access_surface as A
 from trajectory_pipeline.evaluation.calibration import disagreement, snapshot
@@ -252,14 +250,9 @@ def _agreement(tmp_path, rows: list[dict]) -> tuple[str, pathlib.Path]:
 
     root = _golden_root(tmp_path, rows)
     out = tmp_path / "out"
-    buf = io.StringIO()
-    with redirect_stdout(buf), redirect_stderr(io.StringIO()):
-        rc = builder.main([
-            "--golden-root", str(root), "agreement", "--version", "6",
-            "--emit-disagreements", str(out),
-        ])
-    assert rc == 0
-    return buf.getvalue(), out
+    rc, text, err = exercise(builder.run_agreement, golden_root=root, version=6, emit_disagreements=out)
+    assert rc == 0, err
+    return text, out
 
 
 def test_agreement把账与卡落成两个文件(tmp_path):

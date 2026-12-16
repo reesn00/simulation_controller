@@ -59,10 +59,6 @@ fail-closed
         --out trajectory_pipeline/output/pipeline/plan_rerun_hardfail.json \\
         --batch-id rerun-hardfail-2026-10-28
 
-    uv run python -m trajectory_pipeline.executor.cli run \\
-        --plan trajectory_pipeline/output/pipeline/plan_rerun_hardfail.json \\
-        --executor-mode agent --driver camofox --perceptor llm --log-level info
-
 ⚠️ **只读脚本**：读存档、写字计划文件，**不联网、不开浏览器**。
 ⚠️ **跑必须串行**——上游 ``lock_queue`` 会**毁掉别人的页**⇒ 并发跑互相踩。
 """

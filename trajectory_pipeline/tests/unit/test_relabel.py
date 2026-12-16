@@ -17,7 +17,6 @@ import re
 
 import pytest
 
-from trajectory_pipeline.executor import cli
 from trajectory_pipeline.executor import relabel as rl
 from trajectory_pipeline.executor.branches import BRANCH_LABELS
 
@@ -483,55 +482,3 @@ class Test选择器:
             rl.select_by_branch()
         with pytest.raises(ValueError):
             rl.select_by_evidence([])
-
-
-# ── 命令行 ────────────────────────────────────────────────────────
-
-
-class Test命令行:
-    """**校验必须在碰盘之前**——理由漏了、目标非法、判据没给，
-    都在碰目录之前就拒。抛裸 traceback 看起来像崩溃，实际只是参数写漏。"""
-
-    def test_缺reason在碰盘之前就拒(self, tmp_path, capsys):
-        rc = cli.main(["relabel", "--to", "broken", "--url", "a.com",
-                       "--out", str(tmp_path)])
-        assert rc == 2
-        assert "必须给 --reason" in capsys.readouterr().err
-
-    def test_非法目标在碰盘之前就拒(self, tmp_path, capsys):
-        rc = cli.main(["relabel", "--to", "unresolved", "--url", "a.com",
-                       "--reason", "r", "--out", str(tmp_path)])
-        assert rc == 2
-        assert "不是负样本" in capsys.readouterr().err
-
-    def test_不给判据就拒(self, tmp_path, capsys):
-        """不给判据 = 全选 = 改判池里的每一条——不能默认。"""
-        rc = cli.main(["relabel", "--to", "broken", "--reason", "r",
-                       "--out", str(tmp_path)])
-        assert rc == 2
-        assert "得给" in capsys.readouterr().err
-
-    def test_默认dry_run(self, tmp_path, capsys):
-        p = _write(tmp_path, _arch(outcomes=[
-            _o("https://v.qq.com/x.html", "subscription_wall")]))
-        _write_pool(tmp_path, [_pool_row()])
-        before = p.read_text(encoding="utf-8")
-        rc = cli.main(["relabel", "--to", "broken", "--branch",
-                       "subscription_wall", "--reason", "正文是 404 不是付费墙",
-                       "--out", str(tmp_path)])
-        assert rc == 0
-        out = capsys.readouterr().out
-        assert "**将**改判" in out
-        assert "dry-run" in out
-        assert p.read_text(encoding="utf-8") == before
-
-    def test_加apply才落盘(self, tmp_path, capsys):
-        p = _write(tmp_path, _arch(outcomes=[
-            _o("https://v.qq.com/x.html", "subscription_wall")]))
-        _write_pool(tmp_path, [_pool_row()])
-        rc = cli.main(["relabel", "--to", "broken", "--branch",
-                       "subscription_wall", "--reason", "正文是 404 不是付费墙",
-                       "--apply", "--out", str(tmp_path)])
-        assert rc == 0
-        assert _read(p)["outcomes"][0]["branch"] == "broken"
-        assert _read_pool(tmp_path / "negative.jsonl")[0]["branch"] == "broken"

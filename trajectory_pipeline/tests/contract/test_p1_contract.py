@@ -6,7 +6,7 @@
 2026-10-09 那轮的教训：``run_config`` / ``elements_total`` / ``links_total`` /
 ``site_url`` / ``play_page_url`` 五个字段落地时，全部门禁是绿的
 （``TestDegradedMarkersMatchSplit`` 只盯**缺件标记**，而新增字段
-压根不产生缺件标记），而 ``docs/contracts/P1-observation.md`` 还是空的。
+压根不产生缺件标记），而 ``docs/01-架构总览.md`` 还是空的。
 
 **没有测试盯着的文档就是没有**——它给出的「已覆盖」的假象比没有文档更坏：
 读的人会以为契约已被核对过。
@@ -37,7 +37,7 @@ from trajectory_pipeline.executor import branches, orchestrator
 REPO = Path(__file__).resolve().parents[3]
 ORCH_SRC = REPO / "trajectory_pipeline" / "executor" / "orchestrator.py"
 BRANCH_SRC = REPO / "trajectory_pipeline" / "executor" / "branches.py"
-DOC = REPO / "trajectory_pipeline" / "docs" / "contracts" / "P1-observation.md"
+DOC = REPO / "trajectory_pipeline" / "docs" / "01-架构总览.md"
 
 
 def _keys_of(path: Path, func_name: str) -> set[str]:
@@ -71,7 +71,7 @@ class Test字段集一致:
         actual = _keys_of(ORCH_SRC, "to_json")
         expected = {
             "schema_version",
-            "task_id", "title", "query", "user_prompt", "search_url",
+            "task_id", "title", "query", "query_origin", "user_prompt", "search_url",
             "perceptor", "candidate_source", "result_titles", "search_blocked",
             # 2026-10-16 方案 12 阶段 G：Gatekeeper 事件账本（D-A3 最小
             # 账本）。与 search_blocked 并存不替代——后者是冻结口径的
@@ -116,7 +116,7 @@ class Test字段集一致:
         }
         assert actual == expected, (
             f"顶层字段漂移：多 {actual - expected} / 少 {expected - actual}。"
-            f"改动请同步 docs/contracts/P1-observation.md"
+            f"改动请同步 docs/01-架构总览.md"
         )
 
     def test_观察字段与文档一致(self):
@@ -211,7 +211,7 @@ class Test文档不是摆设:
     @pytest.fixture(scope="class")
     def doc_text():
         assert DOC.exists(), f"{DOC} 不存在——P1 契约文档是本模块存在的理由"
-        return DOC.read_text(encoding="utf-8")
+        return DOC.read_text(encoding="utf-8").split("### P1 采集存档\n", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
 
     @staticmethod
     @pytest.fixture(scope="class")
@@ -228,7 +228,7 @@ class Test文档不是摆设:
 
     #: 文档正文里点名的顶层与嵌套字段。逐个在源码里核。
     NAMED = (
-        "task_id", "title", "query", "user_prompt", "search_url",
+        "task_id", "title", "query", "query_origin", "user_prompt", "search_url",
         "perceptor", "candidate_source", "result_titles", "search_blocked",
         "candidate_filter", "run_config", "provenance", "elapsed_ms",
         "warnings", "search_observation", "steps", "candidates", "visits",

@@ -366,69 +366,6 @@ def test_render_compact把标签数变化写成箭头(tmp_path):
 # ── 5. CLI 三态 ────────────────────────────────────────────
 
 
-def _cli_env(tmp_path):
-    """造一套 CLI 能吃的目录：黄金集 v{N} + worklist v{N} + P1 存档。"""
-    golden_root = tmp_path / "golden"
-    (golden_root / "v7").mkdir(parents=True)
-    (golden_root / "v7" / "calibration.jsonl").write_text(
-        json.dumps(_row(), ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    out = tmp_path / "calib"
-    (out / "v7").mkdir(parents=True)
-    (out / "v7" / "worklist.jsonl").write_text(
-        json.dumps(_card(), ensure_ascii=False) + "\n", encoding="utf-8"
-    )
-    p2 = tmp_path / "p2"
-    p2.mkdir()
-    _archive(p2)
-    return golden_root, out, p2
-
-
-def test_cli_show未知golden_id退2(tmp_path, capsys):
-    golden_root, out, p2 = _cli_env(tmp_path)
-    code = worklist.main([
-        "show", "--version", "7", "--golden-root", str(golden_root),
-        "--out", str(out), "--p2-root", str(p2), "--golden-id", "NOPE__x__y",
-    ])
-    assert code == 2
-    assert "不在本轮" in capsys.readouterr().err
-
-
-def test_cli_show既不给id也不给all退2(tmp_path, capsys):
-    golden_root, out, p2 = _cli_env(tmp_path)
-    code = worklist.main([
-        "show", "--version", "7", "--golden-root", str(golden_root),
-        "--out", str(out), "--p2-root", str(p2),
-    ])
-    assert code == 2
-    assert "不知道要看哪张卡" in capsys.readouterr().err
-
-
-def test_cli_show单卡出读数(tmp_path, capsys):
-    golden_root, out, p2 = _cli_env(tmp_path)
-    code = worklist.main([
-        "show", "--version", "7", "--golden-root", str(golden_root),
-        "--out", str(out), "--p2-root", str(p2),
-        "--golden-id", "T001__r1__h",
-    ])
-    assert code == 0
-    out_text = capsys.readouterr().out
-    assert "T001__r1__h" in out_text
-    assert "测试页" in out_text
-
-
-def test_cli_show_全部出紧凑读数并可导出(tmp_path, capsys):
-    golden_root, out, p2 = _cli_env(tmp_path)
-    json_path = tmp_path / "evidence.jsonl"
-    code = worklist.main([
-        "show", "--version", "7", "--golden-root", str(golden_root),
-        "--out", str(out), "--p2-root", str(p2), "--all", "--json", str(json_path),
-    ])
-    assert code == 0
-    assert "[1/1]" in capsys.readouterr().out
-    rows = [json.loads(x) for x in json_path.read_text(encoding="utf-8").splitlines() if x.strip()]
-    assert len(rows) == 1
-    assert rows[0]["archive"]["found"] is True
 
 
 # ── 6. 现场摘要与尺子（工作表那两样东西）────────────────────

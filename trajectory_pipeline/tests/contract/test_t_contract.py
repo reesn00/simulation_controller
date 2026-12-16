@@ -45,7 +45,7 @@ from trajectory_pipeline.storage import task_views
 STORAGE_PKG = Path(task_views.__file__).parent
 TASK_VIEW_SRC = Path(task_view.__file__)
 VIEWS_SRC = Path(views.__file__)
-DOC = STORAGE_PKG.parent / "docs" / "contracts" / "T-task-view.md"
+DOC = STORAGE_PKG.parent / "docs" / "01-架构总览.md"
 
 
 # ── 工具：AST / 字段收集 ────────────────────────────────────────────
@@ -181,7 +181,7 @@ class Test契约文档不是摆设:
     @pytest.fixture(scope="class")
     @classmethod
     def doc_text(cls):
-        return DOC.read_text(encoding="utf-8")
+        return DOC.read_text(encoding="utf-8").split("### T 任务视图\n", 1)[1].split("\n### ", 1)[0].split("\n## ", 1)[0]
 
     @pytest.fixture(scope="class")
     @classmethod

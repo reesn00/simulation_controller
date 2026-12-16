@@ -66,12 +66,7 @@ uv run python trajectory_pipeline/research/probes/gold_dim_restore.py           
 uv run python trajectory_pipeline/research/probes/gold_dim_restore.py --write   # 写补丁文件
 ```
 补丁文件落 `evaluation/golden/data/gold_dim_restore_2026-10-30.jsonl`，
-导入命令：
-
-```bash
-uv run python -m trajectory_pipeline.evaluation.golden.builder annotate \
-    --dimensions-only --input trajectory_pipeline/evaluation/golden/data/gold_dim_restore_2026-10-30.jsonl
-```
+将补丁送入来源批次的 inbox/annotations.jsonl，使用 golden_annotate 的 dimensions_only 模式。
 """
 
 from __future__ import annotations
@@ -380,11 +375,7 @@ def main(argv: list[str] | None = None) -> int:
         for p in patches:
             fh.write(json.dumps(p, ensure_ascii=False) + "\n")
     print("→ 已写 %s（%d 行）" % (args.out, len(patches)))
-    print("  下一步：")
-    print(
-        "  uv run python -m trajectory_pipeline.evaluation.golden.builder annotate "
-        "--dimensions-only --input %s" % os.path.relpath(args.out, REPO).replace("\\", "/")
-    )
+    print("将补丁置于来源批次的 inbox/annotations.jsonl，核对署名后预演 golden_annotate，设置 dimensions_only: true。")
     return 0
 
 

@@ -41,7 +41,6 @@ from __future__ import annotations
 import json
 import pathlib
 import re
-import sys
 from dataclasses import dataclass
 from typing import Any, Iterable, Mapping, Sequence
 
@@ -805,10 +804,6 @@ def render_audit(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
 #: 派生快照根。与 ``verify.DEFAULT_SNAPSHOT_ROOT`` / ``builder.PIPELINE_ROOT``
 #: 是同一个位置——**不在模块顶层 import 它们**：本模块的解析半边要能在契约
 #: 测试里零依赖加载（``builder`` 会拖进整个报表模块）。抄一份常量有漂的风险，
@@ -819,161 +814,6 @@ DEFAULT_CALIBRATION_ROOT = (
     / "pipeline"
     / "calibration"
 )
-
-
-def main(argv: list[str] | None = None) -> int:
-    import argparse
-
-    # stderr 也重设：本命令最重要的输出恰恰是**退 2 时那几句「测不成」**，
-    # 而 GBK 控制台下不重设就是乱码（``verify`` / ``gate`` 只设了 stdout）。
-    for stream in (sys.stdout, sys.stderr):
-        try:
-            stream.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-        except (AttributeError, ValueError):
-            pass
-
-    ap = argparse.ArgumentParser(
-        prog="rubric_changelog",
-        description=(
-            "rubric 变更记录契约（方案 16 C-12 / C-18）："
-            "check = 校验文档里的表；audit = 两版快照的条款级不变守卫"
-        ),
-    )
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    p_check = sub.add_parser("check", help="校验变更记录（条款 / 类型 / 预期 / 卡 / 声明）")
-    p_check.add_argument(
-        "--version", default=RUBRIC_VERSION, help=f"当前版本（默认 {RUBRIC_VERSION}）"
-    )
-    p_check.add_argument(
-        "--verify-cards",
-        action="store_true",
-        help="顺带核对被引用的分歧卡在对应版本的卡文件里真的存在",
-    )
-    p_check.add_argument(
-        "--calibration-root",
-        default="",
-        help="派生根（配 --verify-cards；默认 output/pipeline/calibration）",
-    )
-
-    p_audit = sub.add_parser("audit", help="两版快照 → 未列条款是否逐位不变")
-    p_audit.add_argument("--before", type=int, required=True, help="基线版本号")
-    p_audit.add_argument("--after", type=int, required=True, help="本轮版本号")
-    p_audit.add_argument(
-        "--calibration-root",
-        default=str(DEFAULT_CALIBRATION_ROOT),
-        help="派生快照根",
-    )
-    p_audit.add_argument("--json-out", default="", help="报告落成 JSON")
-
-    args = ap.parse_args(argv)
-
-    try:
-        entries = parse_entries()
-        validate_entries(entries)
-    except ChangelogError as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        return 2
-
-    if args.cmd == "check":
-        try:
-            print(render_check(entries, version=args.version))
-            if args.verify_cards:
-                root = args.calibration_root or str(DEFAULT_CALIBRATION_ROOT)
-                problems = verify_card_ids(entries, root=root)
-                if problems:
-                    for card_id, why in problems:
-                        print(f"错误：分歧卡 {card_id} {why}", file=sys.stderr)
-                    return 2
-                cited = sum(len(e.disagreement_ids) for e in entries)
-                print(render_card_verdict(cited))
-        except ChangelogError as exc:
-            print(f"错误：{exc}", file=sys.stderr)
-            return 2
-        return 0
-
-    return _run_audit(args, entries)
-
-
-def _run_audit(args: Any, entries: Sequence[Entry]) -> int:
-    """两版快照 → 条款级不变守卫。退出码 **0 通过 / 1 驳回 / 2 测不成**。"""
-    from trajectory_pipeline.evaluation.calibration.snapshot import load_snapshot
-
-    root = pathlib.Path(args.calibration_root)
-    snaps: dict[str, dict[str, Any]] = {}
-    for side, version in (("before", args.before), ("after", args.after)):
-        path = root / f"v{version}" / "snapshot.json"
-        if not path.exists():
-            print(
-                f"错误：{side} 快照不存在：{path}\n"
-                f"先跑 agreement --version {version} --emit-disagreements",
-                file=sys.stderr,
-            )
-            return 2
-        try:
-            snaps[side] = load_snapshot(path)
-        except (OSError, ValueError) as exc:
-            print(f"错误：读 {side} 快照失败：{exc}", file=sys.stderr)
-            return 2
-
-    meta = {side: (snap.get("meta") or {}) for side, snap in snaps.items()}
-    schema = {side: str(snaps[side].get("schema_version") or "") for side in snaps}
-    if schema["before"] != schema["after"]:
-        print(
-            f"错误：两版快照 schema 不同（{schema['before']} vs {schema['after']}），"
-            "不可比",
-            file=sys.stderr,
-        )
-        return 2
-
-    rv_before = str(meta["before"].get("rubric_version") or "")
-    rv_after = str(meta["after"].get("rubric_version") or "")
-    if not rv_before or not rv_after:
-        print(
-            "错误：快照里没有 rubric_version（meta 缺字段）——无从判断这一轮改没改尺子",
-            file=sys.stderr,
-        )
-        return 2
-    if rv_before == rv_after:
-        print(
-            f"错误：两版 rubric 版本相同（{rv_after}），本轮没有尺子改动，"
-            "这条守卫无从判定\n"
-            "（`n/a 不算通过`：要说「没动别的条款」，得先有一次真正的改版）",
-            file=sys.stderr,
-        )
-        return 2
-
-    try:
-        changed = changed_clauses_between(entries, rv_before, rv_after)
-    except ChangelogError as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        return 2
-
-    report = clause_invariance(snaps["before"], snaps["after"], changed=changed)
-    report["before"] = {
-        "version": args.before,
-        "rubric_version": rv_before,
-    }
-    report["after"] = {
-        "version": args.after,
-        "rubric_version": rv_after,
-    }
-    print(render_audit(report))
-    if args.json_out:
-        out = pathlib.Path(args.json_out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
-        print(f"→ 报告已写 {out}")
-    if not report["measurable"]:
-        print(
-            "错误：受检条款上一条都没配上，这条判据**测不成**"
-            f"（快照里出现过的条款：{', '.join(report['available_clauses']) or '无'}；"
-            f"本轮改过：{', '.join(report['changed'])}）。\n"
-            "0 条样本 ≠ 一切正常——`n/a 不算通过`",
-            file=sys.stderr,
-        )
-        return 2
-    return 0 if report["ok"] else 1
 
 
 __all__ = [
@@ -1005,7 +845,6 @@ __all__ = [
     "is_excuse_only",
     "is_falsifiable",
     "known_clauses",
-    "main",
     "parse_entries",
     "render_audit",
     "render_card_verdict",
@@ -1014,7 +853,3 @@ __all__ = [
     "verify_card_ids",
     "versions",
 ]
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

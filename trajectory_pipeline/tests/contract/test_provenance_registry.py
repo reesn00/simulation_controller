@@ -15,7 +15,7 @@
 
 from __future__ import annotations
 
-import argparse
+from trajectory_pipeline.tests.historical_golden import historical_rows, historical_text
 import json
 import pathlib
 
@@ -486,12 +486,43 @@ def test_取不到样本的行不进分母(monkeypatch):
 # ── 台账落库：存量冻结档确实都登记了 ─────────────────────────────
 
 
-def test_存量冻结档的出处都已登记():
+def test_冻结行出处可追溯():
+    from trajectory_pipeline.evaluation.golden_ls import dataset
+
+    registry = provenance.read_provenance(provenance.provenance_path(_GOLDEN))
+    versions = dataset.frozen_versions(root=_GOLDEN)
+    assert versions
+    for version in versions:
+        rows = dataset.load_rows(version, root=_GOLDEN)
+        assert rows
+        snap = snap_mod.build_snapshot(rows, golden_version=version, success_label="success",
+                                       provenance=registry)
+        assert snap["entries"]
+        by_id = {r["golden_id"]: r for r in rows}
+        for entry in snap["entries"]:
+            row = by_id[entry["golden_id"]]
+            if entry["pred_face"] == provenance.FACE_COLLECTION:
+                assert entry["pred_face_status"] == provenance.STATUS_NOT_APPLICABLE
+            elif not row.get("scorer_version") and version not in registry:
+                assert entry["pred_face_status"] == provenance.STATUS_UNRECORDED
+            elif row.get("scorer_version"):
+                assert entry["pred_face_version"] == provenance.face_version_of(
+                    row["scorer_version"], entry["pred_face"])
+
+
+@pytest.fixture
+def historical_registry(tmp_path):
+    path = provenance.provenance_path(tmp_path)
+    path.write_text(historical_text(path.name), encoding="utf-8")
+    return provenance.read_provenance(path)
+
+
+def test_存量冻结档的出处都已登记(historical_registry):
     """v1–v8 的行里**没有** ``scorer_version`` ⇒ 它们的出处**必须**在台账里。
 
     这条是「补齐」的判据：台账缺一版，那一版的 pred 出处就还是答不出来。
     """
-    reg = provenance.read_provenance(provenance.provenance_path(_GOLDEN))
+    reg = historical_registry
     for version in range(1, 9):
         assert version in reg, f"v{version} 的出处没登记"
         row = reg[version]
@@ -507,17 +538,8 @@ def test_存量冻结档的出处都已登记():
 def test_存量冻结档的行确实没记评分器版本():
     """台账存在的**理由**——前提没了，这条测试就该跟着改。"""
     for version in (6, 7, 8):
-        vdir = _GOLDEN / f"v{version}"
-        rows = []
-        for fname in ("calibration.jsonl", "regression.jsonl", "holdout.jsonl"):
-            p = vdir / fname
-            if not p.exists():
-                continue
-            rows += [
-                json.loads(line)
-                for line in p.read_text(encoding="utf-8").splitlines()
-                if line.strip()
-            ]
+        rows = [row for split in ("calibration", "holdout")
+                for row in historical_rows(f"v{version}/{split}.jsonl")]
         assert rows, f"v{version} 读不出行"
         assert not any(r.get("scorer_version") for r in rows), (
             f"v{version} 的行里已经有 scorer_version 了——台账的补齐前提变了，"
@@ -525,13 +547,13 @@ def test_存量冻结档的行确实没记评分器版本():
         )
 
 
-def test_台账里复现得出来的版本与复现不出来的版本都如实记着():
+def test_台账里复现得出来的版本与复现不出来的版本都如实记着(historical_registry):
     """**不许**因为「结果不好看」就把 diverged 写成 reproduced。
 
     存量档里既有复现得出来的（v8）也有复现不出来的（v6/v7）——
     台账要把两者**分开**记，混成一句「大致一致」就没用了。
     """
-    reg = provenance.read_provenance(provenance.provenance_path(_GOLDEN))
+    reg = historical_registry
     statuses = {
         v: reg[v]["faces"][provenance.FACE_CODE]["status"] for v in reg
     }
@@ -568,11 +590,11 @@ def test_登记台账时行数与指纹数分开记(tmp_path, capsys):
         {"golden_id": f"g{i}", "scorer_version": fp} for i in range(5)
     ]
     _fake_version(tmp_path, 1, rows)
-    args = argparse.Namespace(
+    args = builder.BuildOptions(
         golden_root=str(tmp_path), version=1, p2_root=str(tmp_path),
         dry_run=False,
     )
-    assert builder.cmd_provenance(args) == 0
+    assert builder.run_provenance(args) == 0
     reg = provenance.read_provenance(provenance.provenance_path(tmp_path))
     ev = reg[1]["faces"][provenance.FACE_CODE]["evidence"]
     assert ev["rows_with_scorer_version"] == 5
@@ -586,9 +608,9 @@ def test_同一版混着两版评分器就停下(tmp_path, capsys):
         {"golden_id": "g2", "scorer_version": "code:ccc|llm:bbb"},
     ]
     _fake_version(tmp_path, 1, rows)
-    args = argparse.Namespace(
+    args = builder.BuildOptions(
         golden_root=str(tmp_path), version=1, p2_root=str(tmp_path),
         dry_run=False,
     )
-    assert builder.cmd_provenance(args) == 2
+    assert builder.run_provenance(args) == 2
     assert "混着两版评分器" in capsys.readouterr().err

@@ -27,10 +27,9 @@ camoufox 8 个被拦**。于是「人判这个站没片」与「agent 判这个�
 7. **`--refresh-label` 把面一起带过来**：面与时刻是同一次人判的另一半。
 """
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -40,16 +39,6 @@ from trajectory_pipeline.executor.browser.driver_factory import SUPPORTED_KINDS
 
 
 # ── 工具 ────────────────────────────────────────────────────
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        try:
-            rc = builder.main(argv)
-        except SystemExit as exc:  # pragma: no cover
-            rc = int(exc.code or 0)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _dump(path: pathlib.Path, rows: list[dict]) -> None:
@@ -177,9 +166,7 @@ def test_缺面退2且说清两种合法来源(tmp_path):
     row = _ann("g1")
     row.pop("access_surface")
     _dump(labels, [row])
-    rc, _, err = _run(
-        ["--golden-root", str(root), "annotate", "--input", str(labels)]
-    )
+    rc, _, err = exercise(builder.run_annotate, golden_root=root, input=labels)
     assert rc == 2
     assert "缺 access_surface" in err
     assert A.SURFACE_HUMAN in err and A.SURFACE_CAMOUFOX in err
@@ -190,9 +177,7 @@ def test_面写错退2并列合法值(tmp_path):
     root = _root(tmp_path)
     labels = tmp_path / "labels.jsonl"
     _dump(labels, [_ann("g1", access_surface="human_browser")])
-    rc, _, err = _run(
-        ["--golden-root", str(root), "annotate", "--input", str(labels)]
-    )
+    rc, _, err = exercise(builder.run_annotate, golden_root=root, input=labels)
     assert rc == 2
     assert "认不出的采集面" in err
     assert A.SURFACE_OBSCURA in err
@@ -204,9 +189,7 @@ def test_缺时刻退2(tmp_path):
     row = _ann("g1")
     row.pop("observed_at")
     _dump(labels, [row])
-    rc, _, err = _run(
-        ["--golden-root", str(root), "annotate", "--input", str(labels)]
-    )
+    rc, _, err = exercise(builder.run_annotate, golden_root=root, input=labels)
     assert rc == 2
     assert "observed_at" in err
 
@@ -215,9 +198,7 @@ def test_时刻不是ISO退2(tmp_path):
     root = _root(tmp_path)
     labels = tmp_path / "labels.jsonl"
     _dump(labels, [_ann("g1", observed_at="昨天下午")])
-    rc, _, err = _run(
-        ["--golden-root", str(root), "annotate", "--input", str(labels)]
-    )
+    rc, _, err = exercise(builder.run_annotate, golden_root=root, input=labels)
     assert rc == 2
     assert "ISO-8601" in err
 
@@ -226,9 +207,7 @@ def test_填了就落进annotations(tmp_path):
     root = _root(tmp_path)
     labels = tmp_path / "labels.jsonl"
     _dump(labels, [_ann("g1")])
-    rc, _, _ = _run(
-        ["--golden-root", str(root), "annotate", "--input", str(labels)]
-    )
+    rc, _, _ = exercise(builder.run_annotate, golden_root=root, input=labels)
     assert rc == 0
     rows = _read(root / builder.ANNOTATIONS_FILE)
     assert rows[0]["access_surface"] == A.SURFACE_HUMAN
@@ -241,7 +220,7 @@ def test_填了就落进annotations(tmp_path):
 def test_冻结把面抄进golden并计数(tmp_path):
     root = _root(tmp_path)
     _dump(root / builder.ANNOTATIONS_FILE, [_ann("g1")])
-    rc, out, _ = _run(["--golden-root", str(root), "freeze", "--force"])
+    rc, out, _ = exercise(builder.run_freeze, golden_root=root, force=True)
     assert rc == 0, out
     rows = _read(root / "v1" / "calibration.jsonl") + _read(root / "v1" / "holdout.jsonl")
     golden = {r["golden_id"]: r["golden"] for r in rows}
@@ -263,7 +242,7 @@ def test_旧行没有面就写unrecorded且不报错(tmp_path):
     row.pop("access_surface")
     row.pop("observed_at")
     _dump(root / builder.ANNOTATIONS_FILE, [row])
-    rc, out, err = _run(["--golden-root", str(root), "freeze", "--force"])
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, force=True)
     assert rc == 0, (out, err)
     rows = _read(root / "v1" / "calibration.jsonl") + _read(root / "v1" / "holdout.jsonl")
     golden = {r["golden_id"]: r["golden"] for r in rows}
@@ -316,12 +295,7 @@ def test_refresh_label把面一起带过来(tmp_path):
         root / builder.ANNOTATIONS_FILE,
         [_ann("g1", label="subscription_wall", label_label="付费墙")],
     )
-    rc, out, err = _run(
-        [
-            "--golden-root", str(root), "freeze",
-            "--from-version", "7", "--refresh-label", "--force",
-        ]
-    )
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_label=True, force=True)
     assert rc == 0, (out, err)
     row = _read(root / "v8" / builder.SPLIT_FILES[builder.SPLIT_CALIBRATION])[0]
     assert row["golden"]["label"] == "subscription_wall"

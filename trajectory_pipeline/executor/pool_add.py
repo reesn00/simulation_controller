@@ -216,6 +216,8 @@ def _pool_row(
         "popularity": str(provenance.get("popularity") or ""),
         "genre": str(provenance.get("genre") or ""),
     }
+    if doc.get("batch_id"):
+        row["batch_id"] = doc["batch_id"]
     if review_verdict:
         # 人工来源的三件事实**带上**：训练侧只吃池行，这三件是「这条标签
         # 是人判的」的唯一凭据（历史池行**不回填**——并池是写入时的动作）。

@@ -43,24 +43,15 @@ D-6（记录字段完整性）都要看**现场**：页面上有什么、走了�
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import pathlib
-import sys
 from typing import Any, Iterable, Mapping, Sequence
 
 from trajectory_pipeline.evaluation.calibration.provenance import DIM_FACES, FACE_CODE
-from trajectory_pipeline.evaluation.calibration.worklist import (
-    DEFAULT_CALIBRATION_ROOT,
-    WorklistError,
-    build_scenes,
-    load_frozen_rows,
-)
-from trajectory_pipeline.evaluation.golden.builder import GOLDEN_ROOT, PIPELINE_ROOT, _load_jsonl
+from trajectory_pipeline.evaluation.calibration.worklist import WorklistError
+from trajectory_pipeline.evaluation.golden.builder import PIPELINE_ROOT, _load_jsonl
 from trajectory_pipeline.evaluation.golden.alignment import SOFT_DIM_NAMES
-from trajectory_pipeline.evaluation.golden.dim_scores import coverage
-from trajectory_pipeline.evaluation.golden.splits import SPLIT_CALIBRATION, SPLITS
 from trajectory_pipeline.evaluation.scorers.rubric_version import clause_of, rubric_tier_text
 
 #: 要填的维度 = **代码面**打分的软维度（D-2 / D-4 / D-5 / D-6）。
@@ -328,179 +319,6 @@ def load_annotations(golden_root: pathlib.Path | str) -> list[dict[str, Any]]:
     return _load_jsonl(pathlib.Path(golden_root) / "annotations.jsonl")
 
 
-def _print_stats(stats: Mapping[str, Any]) -> None:
-    print(f"→ 工作表 {stats['rows']} 格（一维一行）；按维度：")
-    # `无样本` 只由出表那一刻知道（表里没有这些行），`status` 读表算不出来——
-    # 所以**没有这个键就不印**，印一个 `0` 会被读成「一条无样本都没有」。
-    has_no_sample = isinstance(stats.get("no_sample"), Mapping)
-    for dim, counts in stats["per_dim"].items():
-        line = (
-            f"    {clause_of(dim)}: 待填 {counts['to_fill']} · 已填 {counts['filled']}"
-            f" · 人判判不了 {counts['judged_na']}"
-        )
-        if has_no_sample:
-            line += f" · 无样本(不进表) {stats['no_sample'].get(dim, 0)}"
-        print(line)
-    totals = stats["totals"]
-    print(
-        f"  合计：待填 {totals['to_fill']} / 已填 {totals['filled']}"
-        f" / 判不了 {totals['judged_na']}"
-    )
-    # 署名分桶：已判格是谁判的——提交前最后一眼（全是 AI 名 = 人没核过）。
-    by_reviewer = stats.get("by_reviewer") or {}
-    if by_reviewer:
-        print("  署名（已判格）：")
-        for who, n in sorted(by_reviewer.items(), key=lambda kv: (-kv[1], kv[0])):
-            print(f"    {who}: {n} 格")
-
-
-# --------------------------------------------------------------------------
-# CLI
-# --------------------------------------------------------------------------
-
-
-def _cmd_worksheet(args: argparse.Namespace) -> int:
-    rows = load_frozen_rows(args.golden_root, args.version)
-    split = str(args.split or "")
-    if split and split not in SPLITS:
-        raise WorklistError(f"--split {split!r} 不是三档之一：{list(SPLITS)}")
-    dims = parse_dims(getattr(args, "dimensions", ""))
-    sheet_rows = [r for r in rows if not split or str(r.get("__split__")) == split]
-    scenes = build_scenes(
-        [{"golden_id": str(r.get("golden_id") or ""), "dimension": dims[0]} for r in sheet_rows],
-        sheet_rows,
-        p2_root=args.pipeline_root,
-    )
-    sheet, stats = build_gold_worksheet(
-        rows,
-        dims=dims,
-        annotations=load_annotations(args.golden_root),
-        scenes=scenes,
-        split=split,
-        pipeline_root=args.pipeline_root,
-    )
-    if not sheet:
-        raise WorklistError(
-            "这一档没有一条「有样本」的站点级行：工作表会是空的。"
-            "先确认版本号与档位（无样本的行不进表，计数见 no_sample）"
-        )
-    stats["scenes_located"] = sum(1 for s in scenes.values() if s.get("found"))
-    _print_stats(stats)
-    print(
-        f"  现场：{stats['scenes_located']}/{len(scenes)} 个 golden_id 定位到存档"
-        "（`scene.found=false` 的行要先确认存档在不在）"
-    )
-    out = (
-        pathlib.Path(args.path)
-        if args.path
-        else pathlib.Path(args.out) / f"v{args.version}" / GOLD_WORKSHEET_FILE
-    )
-    if out.exists() and not args.force:
-        raise WorklistError(
-            f"{out} 已存在；人填到一半的表不能被重算冲掉。"
-            "确认要重出加 --force（已填的格子按内容键预填，不会丢）"
-        )
-    if args.dry_run:
-        print(f"（--dry-run）不落盘；目标 {out}")
-        return 0
-    out.parent.mkdir(parents=True, exist_ok=True)
-    with out.open("w", encoding="utf-8") as fh:
-        for row in sheet:
-            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    print(f"→ 已写 {out}")
-    print(
-        "  填法：`gold_score` 填 1–5 的整数；判不了写 null；**没看就留空**。"
-        "填完跑 `annotate --dimensions-only --input <这张表>`（label 不会被碰）"
-    )
-    print(f"  本表维度：{list(dims)}")
-    return 0
-
-
-def _cmd_status(args: argparse.Namespace) -> int:
-    path = (
-        pathlib.Path(args.path)
-        if args.path
-        else pathlib.Path(args.out) / f"v{args.version}" / GOLD_WORKSHEET_FILE
-    )
-    if not path.exists():
-        raise WorklistError(f"{path} 不存在：先跑 `goldwork worksheet --version {args.version}`")
-    sheet = [
-        json.loads(line)
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    _print_stats(summarize(sheet))
-    return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    ap = argparse.ArgumentParser(
-        prog="goldwork",
-        description=(
-            "软维度金标的填表盘（方案 16）：出一维一行工作表"
-            "（带 rubric 锚点原文 + 现场），人填完后交给 "
-            "`annotate --dimensions-only` 导入。**本命令不写 annotations.jsonl**。"
-            f"缺省出代码面那几维 {list(GOLD_DIMS)}；"
-            "**D-3 / D-9（LLM 裁判面）用 `--dimensions d3,d9` 单独出表**"
-        ),
-    )
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    def _common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--version", type=int, required=True, help="冻结版本号")
-        p.add_argument("--golden-root", default=str(GOLDEN_ROOT), help="黄金集数据根")
-        p.add_argument(
-            "--out",
-            default=str(DEFAULT_CALIBRATION_ROOT),
-            help=f"派生数据根（缺省 {DEFAULT_CALIBRATION_ROOT}；与 worklist 的 --out 同义）",
-        )
-
-    p_ws = sub.add_parser("worksheet", help="出一张金标填表盘")
-    _common(p_ws)
-    p_ws.add_argument(
-        "--split",
-        default=SPLIT_CALIBRATION,
-        help=f"哪一档（缺省 {SPLIT_CALIBRATION}；传空串 = 三档全出）",
-    )
-    p_ws.add_argument(
-        "--pipeline-root", default=str(PIPELINE_ROOT), help="P1 存档根（scene 栏从这儿读）"
-    )
-    p_ws.add_argument(
-        "--dimensions",
-        default="",
-        help=(
-            "要出表的维度（逗号分隔，例 d3,d9）；缺省 = 代码面那几维 "
-            f"{list(GOLD_DIMS)}。**D-3 / D-9 是 LLM 裁判面** ⇒ 它们的金标要人另填"
-            f"（T-2 的 judge 侧就是这两维）⇒ 用这个开关单独出那张表；"
-            f"只收样本级软维度 {list(FILLABLE_DIMS)} ⇒ d7/d8（批次级）与 d10（硬分类）拒收"
-        ),
-    )
-    p_ws.add_argument(
-        "--path", default="", help="显式指定表路径（缺省 {--out}/v{N}/gold_worksheet.jsonl）"
-    )
-    p_ws.add_argument("--force", action="store_true", help="已存在也重出")
-    p_ws.add_argument("--dry-run", action="store_true", help="只报计数不落盘")
-    p_ws.set_defaults(func=_cmd_worksheet)
-
-    p_st = sub.add_parser("status", help="看一张表的填写进度")
-    _common(p_st)
-    p_st.add_argument(
-        "--path", default="", help="表路径（缺省 {--out}/v{N}/gold_worksheet.jsonl）"
-    )
-    p_st.set_defaults(func=_cmd_status)
-
-    args = ap.parse_args(argv)
-    try:
-        return int(args.func(args))
-    except (WorklistError, OSError) as exc:
-        print(f"❌ {exc}", file=sys.stderr)
-        return 2
-
-
 __all__ = [
     "FILLABLE_DIMS",
     "GOLD_DIMS",
@@ -510,7 +328,3 @@ __all__ = [
     "parse_dims",
     "summarize",
 ]
-
-
-if __name__ == "__main__":  # pragma: no cover - 入口
-    raise SystemExit(main())

@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 from pathlib import Path
 
 import pytest
@@ -34,7 +33,6 @@ import pytest
 from trajectory_pipeline.executor import degraded as degraded_mod
 from trajectory_pipeline.executor.browser import camofox_driver
 from trajectory_pipeline.executor.browser.camofox_driver import CamofoxDriver
-from trajectory_pipeline.executor.dom import TEXT_CONTENT_EXPR
 from trajectory_pipeline.executor.orchestrator import Orchestrator, RunConfig
 from trajectory_pipeline.executor.steps import search as search_step
 from trajectory_pipeline.perception.base import (
@@ -491,21 +489,6 @@ class Test非致命降级不进剔除口径:
         assert degraded_mod.FILTER_KEY_DEGRADED_OTHER == "degraded_other"
         assert "degraded_other" in Path(s2.__file__).read_text(encoding="utf-8")
 
-    def test_批次层打印不把它算进已过滤(self, capsys):
-        from trajectory_pipeline.executor import cli as cli_mod
-        from trajectory_pipeline.executor.orchestrator import RunRecord
-
-        rec = RunRecord(task_id="T001", title="功夫", query="功夫",
-                        search_url="https://www.bing.com/search?q=x")
-        rec.candidate_filter = {
-            degraded_mod.FILTER_KEY_DEGRADED_OTHER: 2,
-            "excluded_host:baidu.com": 3,
-        }
-        cli_mod._print_summary(rec, Path("x.json"))
-        out = capsys.readouterr().out
-        assert "已过滤 3" in out, f"真剔除的计数丢了：{out}"
-        assert "已过滤 5" not in out, f"非致命降级被算进「已过滤」了：{out}"
-        assert "降级       = 2" in out, f"降级那一段没单独报出来：{out}"
 
     def test_批次级断言不因它多出告警(self):
         """B-2 的「剔除动作不可复核」caveat **只对真剔除触发**。"""

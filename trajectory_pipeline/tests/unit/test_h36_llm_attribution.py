@@ -190,13 +190,13 @@ class Test解析归因:
 
 class TestD2归因:
     def test_数据侧缺事实归数据(self):
-        """没有模型动作 ⇒ 代码筛判不出 ⇒ **与后端无关**。"""
+        """G-9：没有模型可见动作时记 5 档（不适用），仍保留数据归因。"""
         sample = SimpleNamespace(
             sample_id="T001__r1", task_id="T001", user_prompt="x",
             actions=[], observations=[],
         )
         verdict = score_d2(sample, llm_client=_FakeClient(answer='{"points":[]}'))
-        assert verdict.score is None
+        assert (verdict.score, verdict.kind) == (5, "scored")
         assert verdict.cause == CAUSE_DATA
 
     def test_没配客户端归no_client(self):
@@ -326,24 +326,6 @@ class Test批次级熔断:
             dims = {s["dimension"]: s for s in row["scores"]}
             assert dims["d2"]["cause"] == CAUSE_LLM
             assert "d4" in dims and "d5" in dims and "d6" in dims
-
-    def test_dry_run也熔断(self, tmp_path, monkeypatch):
-        """⚠️ **dry-run 会真发请求**——后端挂了就等于对着死端点发几百次。
-        预演的意义是「跑之前先看一眼」，不是「替真跑把失败重演一遍」。"""
-        from trajectory_pipeline.evaluation.scout import cli as scout_cli
-
-        rows = [
-            {"task_id": "T001", "_p2_path": str(tmp_path / f"T001__r{i}.json")}
-            for i in range(6)
-        ]
-        monkeypatch.setattr(scout_io, "list_p2_samples", lambda root: rows)
-        monkeypatch.setattr(scout_io, "_resolve_sample",
-                            lambda p2, root: _fake_sample())
-        client = _FakeClient(answer=None, error="http:500")
-        rc = scout_cli._dry_run(tmp_path, llm_client=client,
-                                llm_failure_threshold=3)
-        assert client.calls == 3          # 熔断后不再发请求
-        assert rc == 1                    # 显式报「不可信」，不是安静退 0
 
 
 # ════════════════════════════════════════════════════════════════════
@@ -532,8 +514,8 @@ class Test聚合归因传递:
 # ════════════════════════════════════════════════════════════════════
 
 
-class Test评估CLI归因分栏:
-    """``evaluation.cli`` 是另一个评估侧入口——它也报「不可判定」，
+class Test评估归因分栏:
+    """``evaluation.service`` 是另一个评估侧入口——它也报「不可判定」，
     **同一个数也回答不了「为什么」**。"""
 
     def _fake_sample(self):
@@ -566,17 +548,17 @@ class Test评估CLI归因分栏:
         return _V()
 
     def test_不可判定按成因分栏(self, tmp_path, monkeypatch):
-        from trajectory_pipeline.evaluation import cli as ecli
+        from trajectory_pipeline.evaluation import service
 
         (tmp_path / "T001__r1.json").write_text(
             json.dumps({"task_id": "T001", "run_id": "r1"}, ensure_ascii=False),
             encoding="utf-8",
         )
-        monkeypatch.setattr(ecli, "split_archive", lambda p: [self._fake_sample()])
+        monkeypatch.setattr(service, "split_archive", lambda p: [self._fake_sample()])
         monkeypatch.setitem(
-            ecli.SCORERS, "d2", lambda s: self._verdict(None, CAUSE_LLM),
+            service.SCORERS, "d2", lambda s: self._verdict(None, CAUSE_LLM),
         )
-        summary, _rows = ecli.evaluate(tmp_path, ["d2"])
+        summary, _rows = service.evaluate(tmp_path, ['d2'], splitter=service.split_archive)
         st = summary["dimensions"]["d2"]
         assert st["undetermined"] == 1
         assert st["undetermined_by_cause"] == {CAUSE_LLM: 1}
@@ -588,13 +570,13 @@ class Test评估CLI归因分栏:
         ⚠️ 这两个键**只进读数、不改分流**：``undetermined_by_subcause`` 是
         ``undetermined_by_cause`` 的再分，不是第三档，所以不进任何求和。
         """
-        from trajectory_pipeline.evaluation import cli as ecli
+        from trajectory_pipeline.evaluation import service
 
         (tmp_path / "T001__r1.json").write_text(
             json.dumps({"task_id": "T001", "run_id": "r1"}, ensure_ascii=False),
             encoding="utf-8",
         )
-        monkeypatch.setattr(ecli, "split_archive", lambda p: [self._fake_sample()])
+        monkeypatch.setattr(service, "split_archive", lambda p: [self._fake_sample()])
 
         class _V:
             def __init__(self, subcause, nodes):
@@ -613,10 +595,10 @@ class Test评估CLI归因分栏:
                         "unverified_nodes": list(self.unverified_nodes)}
 
         monkeypatch.setitem(
-            ecli.SCORERS, "d5",
+            service.SCORERS, "d5",
             lambda s: _V("item_unverifiable", ("分支与判断点相容",)),
         )
-        summary, _rows = ecli.evaluate(tmp_path, ["d5"])
+        summary, _rows = service.evaluate(tmp_path, ['d5'], splitter=service.split_archive)
         st = summary["dimensions"]["d5"]
         assert st["undetermined_by_cause"] == {CAUSE_DATA: 1}
         assert st["undetermined_by_subcause"] == {"item_unverifiable": 1}
@@ -631,13 +613,13 @@ class Test评估CLI归因分栏:
 
         （D-5 自 2026-11-23 起带 ``cause``、2026-11-30 起再带 ``subcause``，
         所以下面这条只钉没有这两张表的维度。）"""
-        from trajectory_pipeline.evaluation import cli as ecli
+        from trajectory_pipeline.evaluation import service
 
         (tmp_path / "T001__r1.json").write_text(
             json.dumps({"task_id": "T001", "run_id": "r1"}, ensure_ascii=False),
             encoding="utf-8",
         )
-        monkeypatch.setattr(ecli, "split_archive", lambda p: [self._fake_sample()])
+        monkeypatch.setattr(service, "split_archive", lambda p: [self._fake_sample()])
 
         class _V:
             score = None
@@ -649,8 +631,8 @@ class Test评估CLI归因分栏:
                 return {"dimension": "D-4", "score": None,
                         "kind": "undetermined", "reasons": ["缺观察"]}
 
-        monkeypatch.setitem(ecli.SCORERS, "d4", lambda s: _V())
-        summary, _rows = ecli.evaluate(tmp_path, ["d4"])
+        monkeypatch.setitem(service.SCORERS, "d4", lambda s: _V())
+        summary, _rows = service.evaluate(tmp_path, ['d4'], splitter=service.split_archive)
         assert summary["dimensions"]["d4"]["undetermined_by_cause"] == {
             CAUSE_DATA: 1,
         }

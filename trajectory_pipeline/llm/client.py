@@ -287,6 +287,33 @@ CIRCUIT_BREAKER_THRESHOLD = 3
 NON_TRIPPING_4XX: frozenset[int] = frozenset({408, 429})
 
 
+def _quota_exhausted(response: Any) -> bool:
+    """Inspect a bounded error in memory. Never copy provider messages into telemetry."""
+    if response.status_code not in (402, 403, 429):
+        return False
+    try:
+        # Streaming responses have not been read at this point.
+        if hasattr(response, "iter_bytes"):
+            block = next(iter(response.iter_bytes(chunk_size=8192)), b"")
+            text = block[:8192].decode("utf-8", errors="replace")
+        else:
+            text = json.dumps(response.json(), ensure_ascii=False)[:8192]
+        try:
+            payload = json.loads(text)
+            error = payload.get("error", payload) if isinstance(payload, dict) else payload
+            text = json.dumps(error, ensure_ascii=False)
+        except ValueError:
+            pass
+        return any(token in text.lower() for token in (
+            "insufficient_quota", "insufficient_balance", "billing_hard_limit_reached",
+            "exceeded your current quota", "insufficient balance", "quota exhausted",
+            "credit balance is too low", "套餐用量上限", "已达到用量上限", "额度已用尽", "额度耗尽", "余额不足", "额度不足",
+            "购买积分补充用量",
+        ))
+    except Exception:
+        return False
+
+
 class CircuitBreaker:
     """**连续 4xx ⇒ 熔断**（2026-11-11，H-31 · all80 事故 P1-3）。
 
@@ -316,11 +343,23 @@ class CircuitBreaker:
         self.last_status = 0
         #: 熔断发生过几次（**只增不减**——它是「这批出过事」的读数）。
         self.tripped = 0
+        self.quota_exhausted = False
 
     @property
     def open(self) -> bool:
         """熔断是否已打开。**打开 ⇒ 后续调用一律不发请求**。"""
-        return self.consecutive_4xx >= self.threshold
+        return self.quota_exhausted or self.consecutive_4xx >= self.threshold
+
+    def trip_quota(self, status: int) -> None:
+        self.last_status = status
+        self.tripped = max(1, self.tripped)
+        self.quota_exhausted = True
+
+    def record_response(self, response: Any) -> None:
+        if _quota_exhausted(response):
+            self.trip_quota(response.status_code)
+        else:
+            self.record_4xx(response.status_code)
 
     def record_4xx(self, status: int) -> None:
         """记一次「不可重试的 4xx」。"""
@@ -339,11 +378,14 @@ class CircuitBreaker:
         """手动复位（操作员修好配置后重跑时用）。"""
         self.consecutive_4xx = 0
         self.last_status = 0
+        self.quota_exhausted = False
 
     def reason(self) -> str:
         """一句话说明熔断原因（进日志与存档）。"""
         if not self.open:
             return ""
+        if self.quota_exhausted:
+            return "LLM 额度耗尽"
         return (f"LLM 熔断：连续 {self.consecutive_4xx} 次 4xx"
                 f"（最后 http:{self.last_status}）")
 
@@ -720,6 +762,8 @@ def probe_stream_support(
         if resp.status_code >= 400:
             # 只有 400/422 可能是「不认 stream_options」；401/404 去掉
             # 那个字段也一样，再探一次纯属浪费。
+            if _quota_exhausted(resp):
+                return StreamSupport(False, False, f"quota:{resp.status_code}")
             if with_usage and resp.status_code in (400, 422):
                 continue
             return StreamSupport(False, False, f"http:{resp.status_code}")
@@ -1061,6 +1105,8 @@ class LLMClient:
         support = self._stream_support()
         error = ""
         for attempt in range(self.cfg.max_retries + 1):
+            if self.breaker.open:
+                return None, None, "circuit:open"
             attempt_started = time.perf_counter()
             self.last_attempts = attempt + 1
             self._emit(
@@ -1132,7 +1178,7 @@ class LLMClient:
                 # ⚠️ **记一次熔断计数**（H-31）。4xx 不重试是对的，
                 # 但**「不再发」也要有**——否则 401 期间每一道题
                 # 都各发一次（all80：170 次）。
-                self.breaker.record_4xx(resp.status_code)
+                self.breaker.record_response(resp)
             return None, None, error, {}
         try:
             data = resp.json()
@@ -1215,7 +1261,7 @@ class LLMClient:
                 if resp.status_code >= 400:
                     error = f"http:{resp.status_code}"
                     if resp.status_code < 500:
-                        self.breaker.record_4xx(resp.status_code)
+                        self.breaker.record_response(resp)
                     return None, None, error, stats
                 if _is_json_response(resp):
                     # 后端/代理忽略了 stream：整份 JSON 照常解析。探测没
@@ -1369,7 +1415,12 @@ class LLMClient:
         with _STREAM_SUPPORT_LOCK:
             cached = _STREAM_SUPPORT.get(key)
             if cached is None:
+                if self.breaker.open:
+                    return StreamSupport(False, False, "circuit:open")
                 cached = probe_stream_support(self.cfg)
+                if cached.reason.startswith("quota:"):
+                    self.breaker.trip_quota(int(cached.reason.split(":")[1]))
+                    return cached
                 # 传输层失败不缓存：一刻不可达不等于这个后端不支持流式。
                 if not cached.reason.startswith("transport:"):
                     _STREAM_SUPPORT[key] = cached

@@ -37,28 +37,17 @@ CLAUDE.md 的「禁止投票/集成」。代码 judge 的读数走另一条线�
 ⚠️ **这个模块不跑 judge、也不填金标**：judge 要 LLM（生产链上默认关，见
 ``evaluation/cli.py::LLM_SCORERS``），金标要人。它只做形状转换与对账。
 
-跑法（**必须在仓库根跑**）::
-
-    python -m trajectory_pipeline.evaluation.calibration.judge_pairs \\
-        --report trajectory_pipeline/output/pipeline/evaluation/judge_v16.json \\
-        --version 16
+将裁判报告放在来源批次 inbox/judge.json，使用 judge_pairs 编排计划。
 """
 
 from __future__ import annotations
 
-import argparse
 import json
 import pathlib
-import sys
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from trajectory_pipeline.evaluation.calibration.worklist import (
-    WorklistError,
-    load_frozen_rows,
-)
 from trajectory_pipeline.evaluation.golden import rows as rows_mod
-from trajectory_pipeline.evaluation.golden.builder import GOLDEN_ROOT
 
 #: LLM judge 的两个维度——只有 ``--include-llm-judge`` 才产出。
 #:
@@ -392,104 +381,6 @@ def convert(
     )
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-
-def default_pairs_path(version: int) -> pathlib.Path:
-    from trajectory_pipeline.evaluation.golden.builder import PIPELINE_ROOT
-
-    return PIPELINE_ROOT / "calibration" / f"v{version}" / PAIRS_FILE
-
-
-def _cmd_convert(args: argparse.Namespace) -> int:
-    version = args.version
-    try:
-        rows = load_frozen_rows(args.golden_root, version)
-    except WorklistError as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        return 2
-    index, rows_by_gid = build_index(rows)
-    report_rows = read_report(args.report)
-    dims = [d.strip().lower() for d in args.dimensions.split(",") if d.strip()]
-    result = convert(report_rows, index, rows_by_gid, dimensions=dims)
-
-    out = pathlib.Path(args.out) if args.out else default_pairs_path(version)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(
-        "\n".join(json.dumps(p, ensure_ascii=False, sort_keys=True) for p in result.pairs)
-        + ("\n" if result.pairs else ""),
-        encoding="utf-8",
-    )
-
-    report = {
-        "version": version,
-        "report_source": str(args.report),
-        "pairs_file": str(out),
-        "dimensions": dims,
-        **result.summary(),
-        "unmatched": list(result.unmatched[:50]),
-        "no_score": list(result.no_score[:50]),
-    }
-    report_path = out.with_name(REPORT_FILE)
-    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
-
-    print(f"judge 产物 {len(report_rows)} 行 · 配对行 {len(result.pairs)}")
-    print(f"  配上的样本行 {result.matched} · 配不上 {len(result.unmatched)}"
-          f" · 有 verdict 无分 {len(result.no_score)}")
-    if result.skipped_dims:
-        print(f"  跳过的非 judge 维度（不收：混进来 = 两个评分者混成一份读数）："
-              f"{result.skipped_dims}")
-    for dimension, states in sorted(result.gold_side.items()):
-        print(f"  {dimension} 金标侧：{states}")
-    if result.unmatched:
-        print("  ⚠ 配不上的行（前 5 条）：")
-        for item in result.unmatched[:5]:
-            print(f"    {item.get('sample_id') or '(无 sample_id)'}：{item['reason']}")
-    print(f"\n→ {out}")
-    print(f"→ {report_path}")
-    print(
-        "下一步：`triggers --version "
-        f"{version} --judge-report {out}`"
-        "（T-2 需要金标侧那一格也有数——上面「金标侧」那行写着还缺多少）"
-    )
-    return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-        sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    ap = argparse.ArgumentParser(
-        prog="judge_pairs",
-        description=(
-            "judge 逐行读数 → T-2 / T-3 的配对行（M-56）："
-            "把 judge 产物摊平成带 golden_id 的平铺行"
-        ),
-    )
-    ap.add_argument("--report", required=True, help="judge 逐行读数（JSON / JSONL）")
-    ap.add_argument("--version", type=int, default=16, help="冻结版本号（配对与金标侧都从它取）")
-    ap.add_argument("--golden-root", default=str(GOLDEN_ROOT), help="黄金集根（缺省包内 data/）")
-    ap.add_argument("--out", default="", help=f"配对文件（缺省 v{{N}}/{PAIRS_FILE}）")
-    ap.add_argument("--dimensions", default=",".join(JUDGE_DIMS),
-                    help=f"只收这些维度（缺省 {','.join(JUDGE_DIMS)}；代码 judge 的维度不收）")
-    args = ap.parse_args(argv)
-
-    try:
-        return _cmd_convert(args)
-    except JudgePairError as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        print("退出码 2（读数没跑起来）：这不是「驳回」，是形状不对", file=sys.stderr)
-        return 2
-
-
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
-
-
 __all__ = [
     "JUDGE_DIMS",
     "PAIRS_FILE",
@@ -498,9 +389,7 @@ __all__ = [
     "JudgePairError",
     "build_index",
     "convert",
-    "default_pairs_path",
     "dim_name",
-    "main",
     "read_report",
     "row_key",
     "verdicts_of",

@@ -24,16 +24,13 @@ all80 批次（2026-11-10 18:12 → 11-11 08:53）里，LLM 后端从 08:48:39 �
 
 from __future__ import annotations
 
-import argparse
 import json
-from pathlib import Path
 from typing import Any
 
 import pytest
 
 from trajectory_pipeline.assembler.schema import split_archive_report
 from trajectory_pipeline.assembler.task_view import build_task_view
-from trajectory_pipeline.executor import cli
 from trajectory_pipeline.executor.archive import P1Archive
 from trajectory_pipeline.executor.branches import RunLedger
 from trajectory_pipeline.executor.orchestrator import RunRecord
@@ -231,16 +228,6 @@ class Test熔断跨客户端共享:
             "第二个客户端还在发请求——熔断没跨客户端生效"
         )
 
-    def test_客户端自带的熔断器只管自己(self):
-        """**不给 breaker 就自带一个**——这是兜底，不是批次语义。
-
-        批次层必须显式传共享的那个进来（见
-        :func:`trajectory_pipeline.executor.cli._make_circuit_breaker`）。
-        """
-        a, _ = _client(401)
-        b, _ = _client(401)
-        assert a.breaker is not b.breaker
-
 
 # ─────────────── 批次层接线 ───────────────
 
@@ -254,59 +241,7 @@ def _llm_env(monkeypatch, **extra) -> None:
 
 
 class Test批次层接线:
-    def test_所有LLM出口共享同一个熔断器(self, monkeypatch):
-        """感知层 / rationale writer / 反思 / agent 主后端**打的是同一个
-        后端** ⇒ 同一个 key 坏了就是全都坏 ⇒ 必须共享一个熔断器。
 
-        分开熔断等于让 401 从 writer 那条路继续漏出去。
-        """
-        _llm_env(monkeypatch)
-        seen: list[Any] = []
-
-        class _C:
-            def __init__(self, cfg, *, breaker=None):
-                seen.append(breaker)
-
-        monkeypatch.setattr(llm_client_mod, "LLMClient", _C)
-
-        breaker = cli._make_circuit_breaker()
-        args = argparse.Namespace(perceptor="llm")
-        cli._make_perceptor(args, "功夫", breaker)
-        cli._make_rationale_writer(breaker)
-        cli._make_agent_backend(breaker)
-
-        assert seen, "没造出任何 LLM 客户端——接线没跑到"
-        assert all(b is breaker for b in seen), (
-            f"有出口没挂上批次熔断器：{[id(b) for b in seen]}"
-        )
-
-    def test_升配后端用自己那个熔断器(self, monkeypatch):
-        """⚠️ **升配后端是另一台机器另一份凭据**——主后端 401 不代表
-        升配也坏了。把两个后端塞进同一个熔断器 ⇒ 主后端一坏就把升配
-        一起掐死（而升配正是「主后端不行时的救场」）。"""
-        _llm_env(
-            monkeypatch,
-            TRAJECTORY_LLM_ESCALATE_BASE_URL="http://esc.invalid",
-            TRAJECTORY_LLM_ESCALATE_MODEL="esc-model",
-        )
-        seen: list[Any] = []
-
-        class _C:
-            def __init__(self, cfg, *, breaker=None):
-                seen.append(breaker)
-
-        monkeypatch.setattr(llm_client_mod, "LLMClient", _C)
-
-        breaker = cli._make_circuit_breaker()
-        backend, why = cli._make_agent_backend(breaker)
-        assert backend is not None, f"升配后端没造出来：{why}"
-        assert len(seen) == 2, f"客户端个数不对：{len(seen)}"
-        assert seen[0] is breaker, "主后端没挂批次熔断器"
-        assert seen[1] is None, "升配后端不该共享主后端的熔断器"
-
-    def test_阈值从环境变量读(self, monkeypatch):
-        _llm_env(monkeypatch, TRAJECTORY_LLM_CIRCUIT_THRESHOLD="5")
-        assert cli._make_circuit_breaker().threshold == 5
 
     def test_阈值不合法时报错不猜(self, monkeypatch):
         """阈值配错 = 配置错 ⇒ **当场报错**（与「缺件即报错」同款）。"""
@@ -414,224 +349,3 @@ class Test判分不可信不出训练样本:
         assert res.written == 0
         assert res.skipped, "跳过了但没说理由——读的人不知道为什么少了一条"
         assert "判分不可信" in res.skipped[0]
-
-
-# ─────────────── CLI 批次层 ───────────────
-
-
-class _FakeSession:
-    def __init__(self) -> None:
-        self.closed = 0
-        self.fingerprint = {"engine": "camoufox", "base_url": "http://localhost:9377"}
-
-    async def close(self) -> None:
-        self.closed += 1
-
-
-def _plan_doc(task_ids: list[str]) -> dict:
-    return {
-        "report": {"seed": 7, "library_digest": "abc123",
-                   "by_mode": {"single_title": len(task_ids)}},
-        "instances": [
-            {
-                "task_id": tid,
-                "persona_id": "parent-喜剧",
-                "scenario_id": "media_lookup_standard",
-                "prompt_text": "我想找到《功夫》电影在线观看的可播放网址",
-                "search_query": "功夫 在线观看",
-                "has_standard": True,
-                "retrieval_mode": "single_title",
-                "title": "功夫",
-                "rewritten": True,
-                "provenance": {"persona_id": "parent-喜剧"},
-            }
-            for tid in task_ids
-        ],
-    }
-
-
-def _args(plan: Path, out: Path) -> argparse.Namespace:
-    return argparse.Namespace(
-        plan=str(plan), title=None, include_unrewritten=False,
-        limit=None, dry_run=False, driver="camofox", executor_mode=None,
-        engine="bing", max_candidates=1, max_chars=None,
-        stop_after_success=0, discovery_path="direct",
-        max_per_host=0,
-        max_intermediates=3, max_referral_links=5,
-        per_site_timeout=None, out=str(out), task_id="T001",
-        element_basis=False, headful=False, perceptor="llm",
-    )
-
-
-class _CountingHTTP:
-    """假 HTTP 层：**数真发出去的请求**。
-
-    ⚠️ **计数在 ``post`` 里**——客户端在熔断打开时压根不调 ``post``，
-    所以这个数就是「**真打了几次后端**」，而不是「被调用了几次」。
-    差一个数量级的两种读数混在一起，会把「熔断封住了」读成
-    「熔断没生效」。
-    """
-
-    #: **类级**计数：客户端是每 task 一个，批次级的读数只能靠类属性。
-    requests = 0
-    status = 401
-
-    def post(self, url, json=None, headers=None):        # noqa: A002
-        type(self).requests += 1
-        return _FakeResp(type(self).status, _FakeHTTP.OK_BODY)
-
-    def close(self) -> None:
-        pass
-
-
-class _OkHTTP(_CountingHTTP):
-    """后端正常的假 HTTP 层（对照组）。"""
-
-    requests = 0
-    status = 200
-
-
-class _StubbedLLMClient(llm_client_mod.LLMClient):
-    """**真客户端 + 假 HTTP 层**。
-
-    ⚠️ **不能整个换成一个假客户端类**——那样测的就不再是
-    「熔断有没有生效」，而是「假客户端有没有照抄熔断契约」
-    （假客户端自己会检查熔断 ⇒ 真代码坏了它照样绿）。
-    这里**只把网络换掉**：熔断、失败分类、重试、错误文本全是
-    **真代码**。
-    """
-
-    http_cls = _CountingHTTP
-
-    def _ensure_client(self):
-        if self._client is None:
-            self._client = type(self).http_cls()
-        return self._client
-
-
-class TestCLI批次层:
-    @pytest.fixture(autouse=True)
-    def _reset_counter(self):
-        _CountingHTTP.requests = 0
-        _OkHTTP.requests = 0
-        yield
-        _CountingHTTP.requests = 0
-        _OkHTTP.requests = 0
-
-    async def test_连返401时请求数封顶且批次被标不可用(
-            self, tmp_path, monkeypatch, capsys):
-        """**台账 H-31 的验收条件**：用假客户端连返 401 跑 2 条计划 ⇒
-        4xx 调用数 ≤ N+1、批次被标「不可用于判分」、产物不并池。"""
-        _llm_env(monkeypatch, TRAJECTORY_LLM_CIRCUIT_THRESHOLD="3")
-        monkeypatch.setattr(llm_client_mod, "LLMClient", _StubbedLLMClient)
-
-        async def _launch():
-            return _FakeSession()
-
-        monkeypatch.setattr(cli, "_launch_camofox", _launch)
-        monkeypatch.setattr(cli, "_execution_layer_missing_reason",
-                            lambda kind: "")
-        monkeypatch.setattr(cli, "make_driver", lambda *a, **kw: object())
-        monkeypatch.setattr(cli, "_print_summary", lambda *a, **kw: None)
-        monkeypatch.setattr(cli, "_dispatch_l6_summary", lambda *a, **kw: None)
-
-        from trajectory_pipeline.perception.base import (
-            InteractiveElement,
-            Observation,
-            Q,
-        )
-
-        class _Orch:
-            """假 Orchestrator：**真的去问感知层**——否则熔断根本不会触发。"""
-
-            def __init__(self, driver, perceptor, cfg, **kw):
-                self.perceptor = perceptor
-
-            async def run(self, task_id, title, **kw):
-                obs = Observation(
-                    url="https://v.youku.com/x.html",
-                    page_title="优酷",
-                    body_text="页面正文",
-                    interactive_elements=(
-                        InteractiveElement(ref="e1", role="link",
-                                           name="立即播放"),
-                    ),
-                )
-                for _ in range(5):
-                    self.perceptor.decide(Q.IS_REACHABLE, obs)
-                return _record(untrusted=False)
-
-        monkeypatch.setattr(cli, "Orchestrator", _Orch)
-
-        plan = tmp_path / "plan.json"
-        plan.write_text(json.dumps(_plan_doc(["T001", "T002"]),
-                                    ensure_ascii=False), encoding="utf-8")
-        out = tmp_path / "out"
-
-        rc = await cli._run_plan(_args(plan, out))
-        text = capsys.readouterr().out
-
-        # ① 4xx 调用数封顶：每 task 5 次调用 × 2 条 task = 10 次需求，
-        #    阈值 3 ⇒ 实际只该发 3 次。
-        assert _CountingHTTP.requests == 3, (
-            f"发了 {_CountingHTTP.requests} 次请求——熔断没封住"
-            "（all80 就是这样打空 170 次的）"
-        )
-
-        # ② 批次被标「判分不可信」。
-        assert "判分不可信" in text, f"批次小结没点出判分不可信：\n{text}"
-
-        # ③ 存档里带着不可信标记，且**没进负样本池**。
-        archives = sorted(out.glob("T*__*.json"))
-        assert len(archives) == 2, f"存档只落了 {[p.name for p in archives]}"
-        for p in archives:
-            doc = json.loads(p.read_text(encoding="utf-8"))
-            assert doc["judgement_trustworthy"] is False, (
-                f"{p.name} 没标判分不可信"
-            )
-        assert not (out / "negative.jsonl").exists(), (
-            "判分不可信的产物进了负样本池"
-        )
-
-        # ④ 退出码非 0：退出码 0 会让「这批判分可用」与「这批判分被污染」
-        #    长得一样。
-        assert rc == 1, f"退出码是 {rc}——判分不可信必须非 0"
-
-    async def test_没熔断时退出码是0(self, tmp_path, monkeypatch):
-        """对照组：后端正常 ⇒ 退出码 0（隔离不能连坐好批次）。"""
-        _llm_env(monkeypatch)
-
-        class _OkClient(_StubbedLLMClient):
-            http_cls = _OkHTTP
-
-        monkeypatch.setattr(llm_client_mod, "LLMClient", _OkClient)
-
-        async def _launch():
-            return _FakeSession()
-
-        monkeypatch.setattr(cli, "_launch_camofox", _launch)
-        monkeypatch.setattr(cli, "_execution_layer_missing_reason",
-                            lambda kind: "")
-        monkeypatch.setattr(cli, "make_driver", lambda *a, **kw: object())
-        monkeypatch.setattr(cli, "_print_summary", lambda *a, **kw: None)
-        monkeypatch.setattr(cli, "_dispatch_l6_summary", lambda *a, **kw: None)
-
-        class _Orch:
-            def __init__(self, driver, perceptor, cfg, **kw):
-                pass
-
-            async def run(self, task_id, title, **kw):
-                return _record(untrusted=False)
-
-        monkeypatch.setattr(cli, "Orchestrator", _Orch)
-
-        plan = tmp_path / "plan.json"
-        plan.write_text(json.dumps(_plan_doc(["T001", "T002"]),
-                                    ensure_ascii=False), encoding="utf-8")
-        out = tmp_path / "out"
-
-        rc = await cli._run_plan(_args(plan, out))
-        assert rc == 0
-        for p in sorted(out.glob("T*__*.json")):
-            doc = json.loads(p.read_text(encoding="utf-8"))
-            assert doc["judgement_trustworthy"] is True

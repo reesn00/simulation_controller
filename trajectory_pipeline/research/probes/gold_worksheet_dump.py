@@ -40,7 +40,7 @@ DIMS = ("d2", "d4", "d5", "d6")
 
 def _load(path: str) -> list[dict]:
     if not os.path.exists(path):
-        sys.exit("工作表不在：%s\n先跑：uv run python -m trajectory_pipeline.evaluation.calibration.goldwork worksheet --version 8" % path)
+        sys.exit("工作表不在：%s\n请用 goldwork_worksheet 编排计划生成对应版本的工作表" % path)
     with open(path, encoding="utf-8") as fh:
         return [json.loads(line) for line in fh if line.strip()]
 

@@ -5,7 +5,7 @@
 
 守的是四件事：
 
-1. **同源**：快照算出的 D-10 ``n`` / ``agreed`` 必须与 ``cmd_agreement``
+1. **同源**：快照算出的 D-10 ``n`` / ``agreed`` 必须与 ``run_agreement``
    打印的逐字相等——两处过滤判据一旦漂开，头条与快照就是两个分母；
 2. **五态封闭集**：``agree`` / ``detail_mismatch`` / ``disagree`` /
    ``tier_gap`` / ``ungraded``，且 ``ungraded`` **不进分母**（``None ≠ 0``）；
@@ -14,10 +14,9 @@
 4. **卡只派生不裁定**：分诊 / 抽样 / 处置 / 动机链槽位一律为空，状态恒 ``open``。
 """
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -86,24 +85,11 @@ def _setup(
     return root
 
 
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        rc = builder.main(argv)
-    return rc, out.getvalue(), err.getvalue()
-
-
 def _agreement(
-    root: pathlib.Path, outdir: pathlib.Path, *extra: str
+    root: pathlib.Path, outdir: pathlib.Path, *, force_snapshot: bool = False
 ) -> tuple[int, str, str, dict]:
     json_out = outdir / "agreement.json"
-    rc, stdout, stderr = _run([
-        "--golden-root", str(root),
-        "agreement", "--version", "6",
-        "--emit-disagreements", str(outdir),
-        "--json-out", str(json_out),
-        *extra,
-    ])
+    rc, stdout, stderr = exercise(builder.run_agreement, golden_root=root, version=6, emit_disagreements=outdir, json_out=json_out, force_snapshot=force_snapshot)
     data = json.loads(json_out.read_text(encoding="utf-8")) if json_out.exists() else {}
     return rc, stdout, stderr, data
 
@@ -378,7 +364,7 @@ def test_显式force才允许覆盖(tmp_path):
     root = _setup(tmp_path, calibration=[_row("g1")])
     outdir = tmp_path / "out"
     assert _agreement(root, outdir)[0] == 0
-    rc, _, _, _ = _agreement(root, outdir, "--force-snapshot")
+    rc, _, _, _ = _agreement(root, outdir, force_snapshot=True)
     assert rc == 0
     assert (outdir / "v6" / "snapshot.json").exists()
 

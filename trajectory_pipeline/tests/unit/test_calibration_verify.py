@@ -17,10 +17,7 @@
    verdict 三面归属覆盖 ``snapshot.VERDICTS`` 全集。
 """
 
-import io
 import json
-import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -131,19 +128,6 @@ def _h1a_pools(
         base.append(_row(gid, gold=SUCCESS, branch=SUCCESS, split="holdout"))
         curr.append(_row(gid, gold=SUCCESS, branch=SUCCESS, split="holdout"))
     return base, curr
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        rc = verify.main(argv)
-    return rc, out.getvalue(), err.getvalue()
-
-
-def _write(path: pathlib.Path, snap: dict) -> pathlib.Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
-    return path
 
 
 # ── 1. H1-α 回放：修 4 / 伤 6 必须驳回 ────────────────────────
@@ -630,60 +614,6 @@ def test_快照默认根与builder同源():
 # ── 9. CLI ──────────────────────────────────────────────────
 
 
-def test_CLI_通过返回0_驳回返回1(tmp_path):
-    base, curr = _h1a_pools(fixed=10, regressed=0)
-    bp = _write(tmp_path / "base.json", _snap(base, version=7))
-    cp = _write(tmp_path / "curr.json", _snap(curr, version=8))
-    out_json = tmp_path / "report.json"
-
-    rc, stdout, _ = _run(["--baseline", str(bp), "--current", str(cp),
-                          "--json-out", str(out_json)])
-    assert rc == 0
-    assert "✅ 通过" in stdout
-    assert json.loads(out_json.read_text(encoding="utf-8"))["gate"] == "pass"
-
-    base2, curr2 = _h1a_pools(fixed=4, regressed=6)
-    bp2 = _write(tmp_path / "base2.json", _snap(base2, version=7))
-    cp2 = _write(tmp_path / "curr2.json", _snap(curr2, version=8))
-    rc, stdout, _ = _run(["--baseline", str(bp2), "--current", str(cp2)])
-    assert rc == 1
-    assert "❌ 驳回" in stdout
-
-
-def test_CLI_按版本号取快照_缺文件退2(tmp_path):
-    rc, _, err = _run([
-        "--calibration-root", str(tmp_path / "cal"),
-        "--baseline-version", "7", "--current-version", "8",
-    ])
-    assert rc == 2
-    assert "快照不存在" in err
-
-
-def test_CLI_两个来源都给_退2(tmp_path):
-    base, _ = _h1a_pools()
-    bp = _write(tmp_path / "b.json", _snap(base))
-    rc, _, err = _run(["--baseline", str(bp), "--baseline-version", "7",
-                       "--current", str(bp)])
-    assert rc == 2
-    assert "只能给一个" in err
-
-
-def test_CLI_分诊表缺字段_退2(tmp_path):
-    base, curr = _h1a_pools(fixed=10, regressed=0)
-    bp = _write(tmp_path / "b.json", _snap(base))
-    cp = _write(tmp_path / "c.json", _snap(curr))
-    triage = tmp_path / "triage.jsonl"
-    # 签名（`triage_by`）先过——缺的是 `triage_evidence`，走的是"缺字段"那一条
-    triage.write_text(
-        json.dumps({"golden_id": "P000__r1__h", "dimension": "d10",
-                    "triage_by": "zhang"}) + "\n",
-        encoding="utf-8",
-    )
-    rc, _, err = _run(["--baseline", str(bp), "--current", str(cp),
-                       "--triage", str(triage), "--bucket", "logic"])
-    assert rc == 2
-    assert "分诊行缺字段" in err
-
 # ── 10. 第五条判据：批次级断言（L-23） ───────────────────────
 
 
@@ -827,20 +757,3 @@ def test_批次判据_线已定但本版没产出_驳回(monkeypatch):
     assert crit["status"] == verify.CRITERION_NOT_EVALUABLE
     assert "没有 batch_asserts.json" in crit["detail"]
     assert report["gate"] == verify.GATE_REJECT
-
-
-def test_批次判据_CLI从快照同目录读batch_asserts(tmp_path, monkeypatch):
-    _set_batch_line(monkeypatch)
-    base, curr = _h1a_pools(fixed=10, regressed=0)
-    _write(tmp_path / "v7" / "snapshot.json", _snap(base, version=7))
-    _write(tmp_path / "v8" / "snapshot.json", _snap(curr, version=8))
-    (tmp_path / "v8" / "batch_asserts.json").write_text(
-        json.dumps(_batch_report([("r1", True, False, False)])),
-        encoding="utf-8",
-    )
-    rc, stdout, _ = _run([
-        "--calibration-root", str(tmp_path),
-        "--baseline-version", "7", "--current-version", "8",
-    ])
-    assert rc == 1
-    assert verify.BATCH_CRITERION in stdout

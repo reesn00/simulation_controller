@@ -16,7 +16,7 @@
    ``golden/alignment.EQUIV_CLASS``，不是另抄的表；
 4. **署名分层用现成分类**：``reesn`` / ``manual-review`` → ``human``，
    ``ai-assisted-inc33`` → ``automated``（模型起草、人没逐条看）；
-5. **现口径列要复现现读数**：从原始行按 ``cmd_agreement`` 的公式重算，
+5. **现口径列要复现现读数**：从原始行按 ``run_agreement`` 的公式重算，
    必须与快照派生的现口径列**逐字相等**——不等就是快照与 builder 已经
    对不上了；
 6. **只读**：跑一次读数**不落任何文件**；
@@ -28,10 +28,8 @@
 
 from __future__ import annotations
 
-import io
 import json
 import pathlib
-from contextlib import redirect_stdout
 
 import pytest
 
@@ -133,7 +131,8 @@ def test_等价类相同但标签不同_判一致并记细分():
     映射**。抄一份就必然漂：``click`` 那次教训就是这个形状。"""
     state = d10_readout.hard_agreement("login_required", "blocked")
     assert state.state == STATE_AGREE
-    assert state.detail == d10_readout.DETAIL_LABEL_MISMATCH
+    from trajectory_pipeline.evaluation.golden.alignment import DETAIL_LABEL_MISMATCH
+    assert state.detail == DETAIL_LABEL_MISMATCH
     assert state.counts_in_denominator
 
 
@@ -343,8 +342,8 @@ def test_弃权率与一致率分开记账():
 # ── 4. 现口径列复现现读数 ─────────────────────────────────────
 
 
-def test_现口径列_从原始行重算复现_cmd_agreement_公式():
-    """现口径的公式（``golden/builder.py::cmd_agreement``）::
+def test_现口径列_从原始行重算复现_run_agreement_公式():
+    """现口径的公式（``golden/builder.py::run_agreement``）::
 
         is_equivalent(gold_label or success, code.branch or success)
 
@@ -795,266 +794,3 @@ def test_每条线都有非空scope():
 
     for name, spec in thresholds.THRESHOLDS.items():
         assert str(spec.get("scope") or "").strip(), name
-
-
-# ── 6. CLI：只读 ──────────────────────────────────────────────
-
-
-def _write_golden(root: pathlib.Path, rows: list[dict], version: int = 16) -> None:
-    vdir = root / f"v{version}"
-    vdir.mkdir(parents=True)
-    for split, filename in (
-        ("calibration", "calibration.jsonl"),
-        ("regression", "regression.jsonl"),
-        ("holdout", "holdout.jsonl"),
-    ):
-        subset = [r for r in rows if r["__split__"] == split]
-        if not subset:
-            continue
-        (vdir / filename).write_text(
-            "\n".join(json.dumps(r, ensure_ascii=False) for r in subset) + "\n",
-            encoding="utf-8",
-        )
-    (root / "versions.jsonl").write_text(
-        json.dumps({"version": version}) + "\n", encoding="utf-8"
-    )
-
-
-def test_cli_跑起来且不落任何文件(tmp_path):
-    rows = [
-        _row("g1", gold_label="success", branch="success"),
-        _row("g2", gold_label="success", branch="paywall"),
-        _row("g3", gold_label="success", branch="unresolved"),
-    ]
-    golden_root = tmp_path / "golden"
-    _write_golden(golden_root, rows)
-    snapshot_path = tmp_path / "snapshot.json"
-    snapshot_path.write_text(
-        json.dumps(
-            _snapshot(
-                [
-                    _entry("g1", gold_value="success", pred_value="success"),
-                    _entry("g2", gold_value="success", pred_value="paywall", verdict="disagree"),
-                    _entry("g3", gold_value="success", pred_value="unresolved", verdict="disagree"),
-                ]
-            ),
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-
-    before = {p for p in tmp_path.rglob("*") if p.is_file()}
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        rc = d10_readout.main(
-            [
-                "--version",
-                "16",
-                "--golden-root",
-                str(golden_root),
-                "--snapshot",
-                str(snapshot_path),
-            ]
-        )
-    assert rc == 0
-    out = buf.getvalue()
-    assert "三态口径" in out
-    assert "自检" in out
-    # **只读**：跑完不落任何文件
-    after = {p for p in tmp_path.rglob("*") if p.is_file()}
-    assert after == before
-
-
-def test_cli_快照缺失_退2(tmp_path, capsys):
-    golden_root = tmp_path / "golden"
-    _write_golden(golden_root, [_row("g1")])
-    rc = d10_readout.main(
-        [
-            "--version",
-            "16",
-            "--golden-root",
-            str(golden_root),
-            "--snapshot",
-            str(tmp_path / "没有这个快照.json"),
-        ]
-    )
-    assert rc == 2
-    assert "不存在" in capsys.readouterr().err
-
-
-def test_cli_封存面默认不输出_破封要显式开关(tmp_path):
-    """CLI 层也要守封存纪律：默认**不**印持有集/回归集。
-
-    破封必须显式 ``--show-sealed``，且开了要打**醒目警告**。"""
-    rows = [
-        _row("c1", reviewed_by="manual-review"),
-        _row("r1", reviewed_by="manual-review", split="regression"),
-        _row("h1", reviewed_by="manual-review", split="holdout"),
-    ]
-    golden_root = tmp_path / "golden"
-    _write_golden(golden_root, rows)
-    snapshot_path = tmp_path / "snapshot.json"
-    snapshot_path.write_text(
-        json.dumps(
-            _snapshot(
-                [
-                    _entry("c1", gold_value="success", pred_value="success"),
-                    _entry("r1", gold_value="success", pred_value="success", split="regression"),
-                    _entry("h1", gold_value="success", pred_value="success", split="holdout"),
-                ]
-            ),
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    base = [
-        "--version",
-        "16",
-        "--golden-root",
-        str(golden_root),
-        "--snapshot",
-        str(snapshot_path),
-    ]
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        rc = d10_readout.main(base)
-    assert rc == 0
-    out = buf.getvalue()
-    # 默认：封存面**不出现**
-    assert "regression" not in out
-    assert "holdout" not in out
-    assert "封存面" in out  # 但「为什么不读」要写出来
-
-    buf2 = io.StringIO()
-    with redirect_stdout(buf2):
-        rc2 = d10_readout.main(base + ["--show-sealed"])
-    assert rc2 == 0
-    out2 = buf2.getvalue()
-    assert "regression" in out2
-    assert "holdout" in out2
-    # ⚠️ 破封要打**醒目警告**且说清「不进判定」
-    assert "封存面读数已展开" in out2
-    assert "不进任何判定" in out2
-
-
-def test_cli_json载荷带读数与判定_比例分母为0是null(tmp_path):
-    """JSON 载荷是**机器侧真正读的东西**——读数与判定都得在里面。
-
-    ⚠️ ``ratio`` 分母为 0 时必须是 ``null``，**不许写 0.0**（``None ≠ 0``）。"""
-    rows = [
-        _row("c1", reviewed_by="manual-review"),
-        # 分母为 0 的一行：代码弃权 ⇒ 三态分母 0
-        _row("c2", reviewed_by="manual-review", gold_label="success", branch="unresolved"),
-    ]
-    golden_root = tmp_path / "golden"
-    _write_golden(golden_root, rows)
-    snapshot_path = tmp_path / "snapshot.json"
-    snapshot_path.write_text(
-        json.dumps(
-            _snapshot(
-                [
-                    _entry("c1", gold_value="success", pred_value="success"),
-                    _entry("c2", gold_value="success", pred_value="unresolved", verdict="disagree"),
-                ]
-            ),
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        rc = d10_readout.main(
-            [
-                "--version",
-                "16",
-                "--golden-root",
-                str(golden_root),
-                "--snapshot",
-                str(snapshot_path),
-                "--json",
-            ]
-        )
-    assert rc == 0
-    payload = json.loads(buf.getvalue())
-    line = payload["line"]
-    assert set(line["reading"]) == {
-        "n",
-        "agree",
-        "disagree",
-        "undetermined",
-        "denominator",
-        "ratio",
-        "abstention_rate",
-    }
-    # 分母 1（只有 c1 有结论）⇒ ratio 有值
-    assert line["reading"]["denominator"] == 1
-    assert line["reading"]["ratio"] == 1.0
-    assert line["passed"] is True
-    assert line["scope"] == "headline_split+human_signed+three_state"
-    assert "scope_text" in line
-    # meta 记着读数范围与封存状态
-    assert payload["meta"]["split_scope"] == "calibration"
-    assert payload["meta"]["sealed_shown"] is False
-
-
-def test_cli_json_分母为0时ratio是null不是0(tmp_path):
-    """分母为 0 ⇒ ``ratio`` 是 ``null``（JSON）——**不写 0.0**。
-
-    ``None ≠ 0``：0.0 会被下游读成「一致率 0%」，那是「读不出数」被
-    读成「全错」——两种完全相反的结论。"""
-    rows = [_row("c1", reviewed_by="manual-review", gold_label="success", branch="unresolved")]
-    golden_root = tmp_path / "golden"
-    _write_golden(golden_root, rows)
-    snapshot_path = tmp_path / "snapshot.json"
-    snapshot_path.write_text(
-        json.dumps(
-            _snapshot(
-                [
-                    _entry("c1", gold_value="success", pred_value="unresolved", verdict="disagree"),
-                ]
-            ),
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        rc = d10_readout.main(
-            [
-                "--version",
-                "16",
-                "--golden-root",
-                str(golden_root),
-                "--snapshot",
-                str(snapshot_path),
-                "--json",
-            ]
-        )
-    assert rc == 0
-    payload = json.loads(buf.getvalue())
-    line = payload["line"]
-    assert line["reading"]["denominator"] == 0
-    assert line["reading"]["ratio"] is None
-    assert line["determinable"] is False
-    assert line["passed"] is None
-
-
-def test_cli_默认版本取台账最新(tmp_path):
-    rows = [_row("g1")]
-    golden_root = tmp_path / "golden"
-    _write_golden(golden_root, rows, version=16)
-    snapshot_path = tmp_path / "snapshot.json"
-    snapshot_path.write_text(
-        json.dumps(
-            _snapshot([_entry("g1", gold_value="success", pred_value="success")]),
-            ensure_ascii=False,
-        ),
-        encoding="utf-8",
-    )
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        rc = d10_readout.main(
-            ["--golden-root", str(golden_root), "--snapshot", str(snapshot_path)]
-        )
-    assert rc == 0
-    assert "v16" in buf.getvalue()

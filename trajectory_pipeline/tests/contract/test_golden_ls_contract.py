@@ -122,8 +122,8 @@ def _label_config_xml() -> str:
     return lc.render_label_config()
 
 
-def _v14_rows() -> list[dict]:
-    return dataset.load_rows(14)
+def _frozen_rows() -> list[dict]:
+    return dataset.load_rows(dataset.frozen_versions()[-1])
 
 
 def _ls_payload() -> dict:
@@ -337,22 +337,36 @@ class TestControlAndKeySync:
 
 
 class TestTaskDataKeys:
+    def test_v14历史分档与身份(self):
+        from trajectory_pipeline.tests.historical_golden import historical_rows
+
+        ids = set()
+        for split, count in (("calibration", 131), ("regression", 60), ("holdout", 103)):
+            rows = historical_rows(f"v14/{split}.jsonl")
+            assert len(rows) == count
+            for row in rows:
+                assert row["golden_id"] and row["golden_id"] not in ids
+                ids.add(row["golden_id"])
+
     def test_每版golden_id唯一(self) -> None:
-        rows = _v14_rows()
+        rows = _frozen_rows()
         ids = [str(r.get("golden_id") or "") for r in rows]
-        assert len(ids) == len(set(ids)), "v14 的 golden_id 有重复"
+        assert len(ids) == len(set(ids)), "冻结版的 golden_id 有重复"
 
     def test_三档行数(self) -> None:
         counts: dict[str, int] = {}
-        for row in _v14_rows():
+        for row in _frozen_rows():
             counts[row["__split__"]] = counts.get(row["__split__"], 0) + 1
-        assert counts == {"calibration": 131, "regression": 60, "holdout": 103}
+        manifest = dataset.read_manifest(dataset.frozen_versions()[-1])
+        assert counts
+        expected = manifest["counts"]
+        assert counts == {k: expected[k] for k in ("calibration", "regression", "holdout") if expected.get(k)}
 
     def test_sample_id等于golden_id(self) -> None:
-        row = _v14_rows()[0]
+        row = _frozen_rows()[0]
         data = exporter.build_golden_task_data(
             row,
-            version_meta=dataset.version_meta(14),
+            version_meta=dataset.version_meta(dataset.frozen_versions()[-1]),
             clauses={"D-10": "x", "D-4": "y", "D-5": "z"},
             scene={},
             trajectory=None,

@@ -70,6 +70,7 @@ class ScoutRecord(TypedDict):
     #: 「没判出来」的结论（``NON_SAMPLE_BRANCHES``）挡在 positive 之外——
     #: 四维全 5 可能只是「各维都不管辖」，不是「验证通过」。
     outcome_branch: NotRequired[str | None]
+    quarantine_reason: NotRequired[str]
 
 
 #: 聚合期决策留痕。一行 = 一个决策(打 tag / 选 score / 合并 evidence /
@@ -106,6 +107,7 @@ class TrajectoryRecord(TypedDict):
     #: per-Run 之后同一 run 的 unit 共享 sample_id，**必须用 unit_id** 才能
     #: 反查到具体站点。
     unit_outcomes: list[str]
+    quarantine_reasons: NotRequired[dict[str, int]]
     #: 合并后的 evidence_supplement。键冲突时取第一个非空,决策记
     #: ``aggregation_log``。
     evidence_supplement: dict[str, Any]

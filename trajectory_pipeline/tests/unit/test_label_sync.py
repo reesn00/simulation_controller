@@ -126,23 +126,3 @@ class Test处置:
         summaries = ls.sync_to_root(tmp_path, dry_run=True)
         assert summaries and summaries[0]["fixed"] == 1
         assert _read(p)["outcomes"][0]["branch_label"] == "成功"
-
-
-class Test命令行:
-    def test_dry_run默认(self, tmp_path, capsys):
-        from trajectory_pipeline.executor import cli
-        _write(tmp_path, _arch([_o("https://a.com", "unresolved", "成功",
-                                   branch_before_downgrade=None)]))
-        assert cli.main(["sync-labels", "--out", str(tmp_path)]) == 0
-        out = capsys.readouterr().out
-        assert "**将**改" in out
-        assert _read(tmp_path / "T001__r1.json")["outcomes"][0][
-            "branch_label"] == "成功"
-
-    def test_apply落盘(self, tmp_path):
-        from trajectory_pipeline.executor import cli
-        _write(tmp_path, _arch([_o("https://a.com", "unresolved", "成功",
-                                   branch_before_downgrade=None)]))
-        assert cli.main(["sync-labels", "--out", str(tmp_path), "--apply"]) == 0
-        assert _read(tmp_path / "T001__r1.json")["outcomes"][0][
-            "branch_label"] == BRANCH_LABELS["unresolved"]

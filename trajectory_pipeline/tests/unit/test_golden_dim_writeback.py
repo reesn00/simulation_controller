@@ -19,25 +19,14 @@
    `gate` 读到就退 2（见 ``test_calibration_gate``）。
 """
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 from trajectory_pipeline.evaluation.golden import builder
 
 
 # ── 工具 ────────────────────────────────────────────────────
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        try:
-            rc = builder.main(argv)
-        except SystemExit as exc:  # pragma: no cover - argparse 只该在用法错时退
-            rc = int(exc.code or 0)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _dump(path: pathlib.Path, rows: list[dict]) -> None:
@@ -128,9 +117,7 @@ def _sheet(root: pathlib.Path, rows: list[dict], name: str = "sheet.jsonl") -> p
 def test_只补分数_标签一字不碰(tmp_path):
     root = _fixture(tmp_path)
     sheet = _sheet(root, [{"golden_id": "g1", "dimension": "d5", "gold_score": 4, "reviewed_by": "甲"}])
-    rc, out, _ = _run(
-        ["--golden-root", str(root), "annotate", "--dimensions-only", "--input", str(sheet)]
-    )
+    rc, out, _ = exercise(builder.run_annotate, golden_root=root, dimensions_only=True, input=sheet)
     assert rc == 0
     rows = {r["golden_id"]: r for r in _read(root / builder.ANNOTATIONS_FILE)}
     assert rows["g1"]["dimension_scores"] == {"d5": 4}
@@ -146,9 +133,7 @@ def test_只补分数_标签一字不碰(tmp_path):
 def test_整张表空格就退2_不写一堆null(tmp_path):
     root = _fixture(tmp_path)
     sheet = _sheet(root, [{"golden_id": "g1", "dimension": "d5", "gold_score": ""}])
-    rc, _, err = _run(
-        ["--golden-root", str(root), "annotate", "--dimensions-only", "--input", str(sheet)]
-    )
+    rc, _, err = exercise(builder.run_annotate, golden_root=root, dimensions_only=True, input=sheet)
     assert rc == 2
     assert "没填不是判不了" in err
     assert _read(root / builder.ANNOTATIONS_FILE)[0]["dimension_scores"] is None
@@ -157,9 +142,7 @@ def test_整张表空格就退2_不写一堆null(tmp_path):
 def test_没人签就退2(tmp_path):
     root = _fixture(tmp_path)
     sheet = _sheet(root, [{"golden_id": "g1", "dimension": "d5", "gold_score": 4}])
-    rc, _, err = _run(
-        ["--golden-root", str(root), "annotate", "--dimensions-only", "--input", str(sheet)]
-    )
+    rc, _, err = exercise(builder.run_annotate, golden_root=root, dimensions_only=True, input=sheet)
     assert rc == 2
     assert "reviewed_by" in err
 
@@ -171,16 +154,9 @@ def test_改已有分数要force(tmp_path):
         [_ann("g1", dimension_scores={"d5": 2}), _ann("g2"), _ann("g3")],
     )
     sheet = _sheet(root, [{"golden_id": "g1", "dimension": "d5", "gold_score": 4, "reviewed_by": "甲"}])
-    rc, _, err = _run(
-        ["--golden-root", str(root), "annotate", "--dimensions-only", "--input", str(sheet)]
-    )
+    rc, _, err = exercise(builder.run_annotate, golden_root=root, dimensions_only=True, input=sheet)
     assert rc == 2 and "--force" in err
-    rc, _, _ = _run(
-        [
-            "--golden-root", str(root),
-            "annotate", "--dimensions-only", "--input", str(sheet), "--force",
-        ]
-    )
+    rc, _, _ = exercise(builder.run_annotate, golden_root=root, dimensions_only=True, input=sheet, force=True)
     assert rc == 0
     assert _read(root / builder.ANNOTATIONS_FILE)[0]["dimension_scores"] == {"d5": 4}
 
@@ -188,9 +164,8 @@ def test_改已有分数要force(tmp_path):
 def test_重跑同一张表是幂等跳过(tmp_path):
     root = _fixture(tmp_path)
     sheet = _sheet(root, [{"golden_id": "g1", "dimension": "d5", "gold_score": 4, "reviewed_by": "甲"}])
-    argv = ["--golden-root", str(root), "annotate", "--dimensions-only", "--input", str(sheet)]
-    _run(argv)
-    rc, out, _ = _run(argv)
+    exercise(builder.run_annotate, golden_root=root, dimensions_only=True, input=sheet)
+    rc, out, _ = exercise(builder.run_annotate, golden_root=root, dimensions_only=True, input=sheet)
     assert rc == 0
     assert "无变化" in out
 
@@ -198,9 +173,7 @@ def test_重跑同一张表是幂等跳过(tmp_path):
 def test_补丁形态也能导(tmp_path):
     root = _fixture(tmp_path)
     sheet = _sheet(root, [{"golden_id": "g2", "dimension_scores": {"d4": 3}, "reviewed_by": "乙"}])
-    rc, _, _ = _run(
-        ["--golden-root", str(root), "annotate", "--dimensions-only", "--input", str(sheet)]
-    )
+    rc, _, _ = exercise(builder.run_annotate, golden_root=root, dimensions_only=True, input=sheet)
     assert rc == 0
     rows = {r["golden_id"]: r for r in _read(root / builder.ANNOTATIONS_FILE)}
     assert rows["g2"]["dimension_scores"] == {"d4": 3}
@@ -235,9 +208,7 @@ def test_只补凭据的补丁只写理由_分数一格不动(tmp_path):
             }
         ],
     )
-    rc, out, _ = _run(
-        ["--golden-root", str(root), "annotate", "--dimensions-only", "--input", str(sheet)]
-    )
+    rc, out, _ = exercise(builder.run_annotate, golden_root=root, dimensions_only=True, input=sheet)
     assert rc == 0
     rows = {r["golden_id"]: r for r in _read(root / builder.ANNOTATIONS_FILE)}
     assert rows["g1"]["dimension_scores"] == {"d2": 5, "d4": 4, "d5": 4, "d6": 5}
@@ -259,9 +230,7 @@ def test_继承式冻结把填好的分数带进新版本(tmp_path):
             _ann("g3", dimension_scores={"d5": 3}),
         ],
     )
-    rc, out, _ = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-gold"]
-    )
+    rc, out, _ = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_gold=True)
     assert rc == 0
     v8 = root / "v8"
     rows = _read(v8 / "calibration.jsonl")
@@ -293,7 +262,7 @@ def test_refresh_gold的per_dim审计栏不是空的(tmp_path):
             _ann("g3", dimension_scores={"d5": 3}),
         ],
     )
-    _run(["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-gold"])
+    exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_gold=True)
     manifest = json.loads((root / "v8" / "manifest.json").read_text(encoding="utf-8"))
     per_dim = manifest["gold_refresh"]["per_dim"]
     # 源版本（v7）的 gold 侧没有软维度分 ⇒ before 空
@@ -304,16 +273,14 @@ def test_refresh_gold的per_dim审计栏不是空的(tmp_path):
 
 
 def test_refresh_gold必须配from_version():
-    rc, _, err = _run(["freeze", "--refresh-gold"])
+    rc, _, err = exercise(builder.run_freeze, refresh_gold=True, golden_root=builder.GOLDEN_ROOT)
     assert rc == 2
     assert "--from-version" in err
 
 
 def test_一条分数都没有时退2(tmp_path):
     root = _fixture(tmp_path)  # annotations 分数全是 null
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-gold"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_gold=True)
     assert rc == 2
     assert "一条软维度分数都没有" in err
     assert not (root / "v8").exists()  # 没白耗一个版本号
@@ -330,7 +297,7 @@ def test_重挂后仍然逐行可比(tmp_path):
             _ann("g3", dimension_scores={"d5": 3}),
         ],
     )
-    _run(["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-gold"])
+    exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_gold=True)
     for split in ("calibration", "holdout"):
         old = _read(root / "v7" / f"{split}.jsonl")
         new = _read(root / "v8" / f"{split}.jsonl")
@@ -351,7 +318,7 @@ def test_没加refresh_gold时金标不跟着走(tmp_path):
         root / builder.ANNOTATIONS_FILE,
         [_ann("g1", dimension_scores={"d5": 4}), _ann("g2"), _ann("g3")],
     )
-    rc, _, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 0
     rows = _read(root / "v8" / "calibration.jsonl")
     assert rows[0]["golden"]["dimension_scores"] is None  # 填好的分数没跟过来

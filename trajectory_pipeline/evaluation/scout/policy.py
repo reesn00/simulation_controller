@@ -1,6 +1,6 @@
 """scout 的三态分流纯函数。
 
-关键边界:
+非样本及采集侧分支优先隔离。其余已判样本按以下规则分流。
 - ``score=0`` 是「判了零分」 —— 走 ``negative``(等同其它 ≤ 2 的判定)。
 - ``score=None`` 是「没判」 —— 走 ``quarantine``,不进负例。
 - 任何一维 ``is_veto=True`` —— 走 ``negative`` 并打 ``veto`` tag。
@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 from typing import Literal
+
+from trajectory_pipeline.judgement_causes import CAUSE_LLM, CAUSE_NO_CLIENT
 
 from trajectory_pipeline.evaluation._non_sample_branches import (
     is_collection_side_branch,
@@ -28,21 +30,12 @@ ClassifyResult = Literal["positive", "negative", "quarantine", "skip"]
 
 
 def classify(rec: ScoutRecord) -> ClassifyResult:
-    """对一条 :class:`ScoutRecord` 给出三态分流。
-
-    判定顺序(veto 先于 None 检查):
-    1. ``status == "not_run"`` → ``skip``(不落盘,只进 ``--stats`` 计数)
-    2. ``status == "undetermined"`` → ``quarantine``
-    3. 任何一维 ``is_veto`` → ``negative``(打 ``veto``)
-       即使该维 ``score is None``,否决信号也比「缺件」更重。
-    4. 任何一维 ``score is None`` → ``quarantine``(兜底:正常路径下不会到这里)
-    5. 任何一维 ``score <= 2`` → ``negative``(打 ``d*_failed``)
-    6. outcome 分支 ∈ ``NON_SAMPLE_BRANCHES``(没判出来) → ``quarantine``
-    7. 否则 → ``positive``
-    """
+    """先隔离缺判和非样本分支，再对可判定样本应用 veto 与分数阈值。"""
     if rec["status"] == "not_run":
         return "skip"
-    if rec["status"] == "undetermined":
+    branch = rec.get("outcome_branch")
+    if (rec["status"] == "undetermined" or is_non_sample_branch(branch)
+            or is_collection_side_branch(branch)):
         return "quarantine"
 
     # veto 先于 None 检查:veto 是「明确否决」,即便 score=None 也比「缺件」更重。
@@ -57,20 +50,25 @@ def classify(rec: ScoutRecord) -> ClassifyResult:
     if any(s["score"] <= NEGATIVE_SCORE_THRESHOLD for s in rec["scores"]):
         return "negative"
 
-    # 「没判出来」的结论不能当正样本。四维全 5 可能只是「各维都不管辖」
-    # （D-4/D-5 对 player_unverified 记 N/A=5、D-6 证据项 skipped 仍出 5），
-    # 而不是「验证通过」。真源在执行层 NON_SAMPLE_BRANCHES，经 evaluation
-    # 包内私有镜像引用（scout 不 import executor，契约 test_scout_contract 盯着）。
-    if is_non_sample_branch(rec.get("outcome_branch")):
-        return "quarantine"
-
-    # 采集侧事实（v1.5）：``blocked`` 在 D-5 按 G-8 正常记 5，但「我们这次
-    # 没看到」不等于「验证通过」。不并进 NON_SAMPLE_BRANCHES（那张表的
-    # 语义是「没判出来」），单独镜像执行层 COLLECTION_SIDE_BRANCHES。
-    if is_collection_side_branch(rec.get("outcome_branch")):
-        return "quarantine"
-
     return "positive"
+
+
+def quarantine_reason(rec: ScoutRecord) -> str:
+    """Separate judgement failures from branch exclusions, retaining both original fields."""
+    if rec.get("undetermined_cause") in {CAUSE_LLM, CAUSE_NO_CLIENT}:
+        return "llm"
+    if rec["status"] == "undetermined" or any(s["score"] is None for s in rec["scores"]):
+        return "data"
+    branch = rec.get("outcome_branch")
+    if branch and (is_non_sample_branch(branch) or is_collection_side_branch(branch)):
+        return branch
+    raise ValueError("No quarantine reason")
+
+
+def quarantine_counter(reason: str) -> str:
+    if reason in ("llm", "data"):
+        return "quarantine_" + reason
+    return "quarantine_branch"
 
 
 def tags_for(rec: ScoutRecord) -> tuple[str, ...]:
@@ -93,4 +91,5 @@ def tags_for(rec: ScoutRecord) -> tuple[str, ...]:
     return dim_tags + veto_tag
 
 
-__all__ = ["NEGATIVE_SCORE_THRESHOLD", "ClassifyResult", "classify", "tags_for"]
+__all__ = ["NEGATIVE_SCORE_THRESHOLD", "ClassifyResult", "classify", "quarantine_reason",
+           "quarantine_counter", "tags_for"]

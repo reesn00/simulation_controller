@@ -61,32 +61,6 @@ CASES = [
         "tests/unit/test_review_queue.py::TestVerdictsFile"
         "::test_队列写拒绝对裁定的覆盖",
     ),
-    (
-        "apply 读队列而不切裁定档",
-        "trajectory_pipeline/executor/cli.py",
-        "    v = verdicts_path_for(p)\n"
-        "    return v if v.exists() else p\n",
-        "    return p\n",
-        "tests/unit/test_review_queue.py::TestVerdictsFile"
-        "::test_load_verdicts_优先读裁定档",
-    ),
-    (
-        "坏复核档静默回退原档",
-        "trajectory_pipeline/executor/cli.py",
-        "                broken.append(prev.name)\n"
-        "                continue\n",
-        "                data = json.loads(path.read_text(encoding=\"utf-8\"))\n",
-        "tests/unit/test_pool_add.py::Test回填接线"
-        "::test_坏复核档不复算且退出码非零",
-    ),
-    (
-        "复核档非原子写",
-        "trajectory_pipeline/executor/cli.py",
-        "        write_json_atomic(dst, merged, indent=2)\n",
-        "        dst.write_text(json.dumps(merged, ensure_ascii=False, indent=2),\n"
-        "                       encoding=\"utf-8\")\n",
-        "tests/unit/test_pool_add.py::Test回填接线::test_复核档原子写",
-    ),
 ]
 
 

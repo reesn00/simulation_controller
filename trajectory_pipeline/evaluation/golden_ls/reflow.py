@@ -605,7 +605,6 @@ def write_annotations(
     Returns:
         ``{"accepted": N, "annotation_file": "..."}``。
     """
-    import argparse
     import pathlib
     import tempfile
 
@@ -630,14 +629,14 @@ def write_annotations(
         handle.write(payload.encode("utf-8"))
         temp_path = pathlib.Path(handle.name)
     try:
-        namespace = argparse.Namespace(
+        options = builder.BuildOptions(
             golden_root=str(golden_root),
             input=str(temp_path),
             force=False,
             dimensions_only=False,
         )
         try:
-            builder.cmd_annotate(namespace)
+            builder.run_annotate(options)
         except builder.GoldenError as exc:
             # ``annotate`` 的拒绝（同键 label 不一致、面认不出…）是**状态错误**
             # ⇒ 统一成 ``ReflowError``（CLI 退 2），不回一个看不懂的 1。

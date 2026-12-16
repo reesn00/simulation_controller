@@ -52,8 +52,6 @@ from trajectory_pipeline import toolcatalog
 
 PKG = Path(toolcatalog.__file__).parent
 PIPELINE = PKG.parent / "output" / "pipeline"
-SAMPLES = PIPELINE / "samples"
-ARCHIVES = PIPELINE
 
 #: 全部工具面。逐面参数化用。
 SURFACES = tuple(toolcatalog.SURFACES)
@@ -727,15 +725,17 @@ class Test三处一致:
         池行，不删派生产物）。孤儿样本没有可重建的来源，重建也救不回来
         ——它只能被**清掉**。这里用警告把它们**显形**，不假装没看见。
         """
-        files = sorted(SAMPLES.glob("*.json"))
+        from trajectory_pipeline.tests.contract.persisted_samples import persisted_samples
+
+        files = persisted_samples()
         if not files:
             pytest.skip("没有落盘的 P2 样本（产物目录不入库）")
         orphans: list[str] = []
         for p in files:
             sample = json.loads(p.read_text(encoding="utf-8"))
             source = str(sample.get("source_archive") or "")
-            if source and not (ARCHIVES / source).exists():
-                orphans.append(p.name)
+            if source and not (p.parent.parent / source).is_file():
+                orphans.append(str(p.relative_to(PIPELINE)))
                 continue
             # 期望值按**样本自己的面**取：没记 tool_surface 的（2026-10-20
             # 之前建的）算默认面——那批样本真实跑出来的就是它。
@@ -744,7 +744,7 @@ class Test三处一致:
             names = [str(t.get("name")) for t in (sample.get("six") or {}).get("tools") or ()]
             assert set(names) == expected, (
                 f"{p.name}（{surface} 面）的 six.tools 与该面的 catalog 对不上——"
-                f"跑 cli build --overwrite 重建"
+                f"核对该批次的 build_samples 阶段及工具目录版本"
             )
         if orphans:
             warnings.warn(

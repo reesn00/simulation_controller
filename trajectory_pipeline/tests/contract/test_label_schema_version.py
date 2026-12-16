@@ -33,10 +33,9 @@
 
 from __future__ import annotations
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -127,13 +126,6 @@ def _golden_root(tmp_path: pathlib.Path, labels: list[str]) -> pathlib.Path:
     return root
 
 
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        rc = builder.main(argv)
-    return rc, out.getvalue(), err.getvalue()
-
-
 def test_冻结拒绝越界标签(tmp_path):
     """标签不在当前宇宙内 ⇒ 冻结当场失败，不落盘。
 
@@ -141,9 +133,7 @@ def test_冻结拒绝越界标签(tmp_path):
     越界的数据进不了冻结档，于是 manifest 里的版本号**说得清**。
     """
     root = _golden_root(tmp_path, ["success", "success", "brand_new_branch"])
-    rc, out, err = _run(
-        ["--golden-root", str(root), "freeze", "--version", "9", "--force"]
-    )
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, version=9, force=True)
     assert rc != 0
     assert "brand_new_branch" in (out + err)
     assert not (root / "v9").exists(), "越界数据不许落盘"
@@ -151,9 +141,7 @@ def test_冻结拒绝越界标签(tmp_path):
 
 def test_冻结正常档写入当前版本号(tmp_path):
     root = _golden_root(tmp_path, ["success", "success", "broken"])
-    rc, out, err = _run(
-        ["--golden-root", str(root), "freeze", "--version", "9", "--force"]
-    )
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, version=9, force=True)
     assert rc == 0, out + err
     manifest = json.loads(
         (root / "v9" / "manifest.json").read_text(encoding="utf-8")
@@ -173,7 +161,7 @@ def test_冻结正常档写入当前版本号(tmp_path):
 
 
 @pytest.mark.parametrize("root_name", ["data", "data_scout"])
-def test_存量冻结档标签不越界(root_name):
+def test_存量冻结档标签不越界(root_name, tmp_path):
     """逐档核：每份冻结档实际用到的标签 ⊆ 它声明的宇宙。
 
     v1 的 manifest **没有**这个字段（那时的口径是隐式的）——按 ``"1"``
@@ -183,11 +171,15 @@ def test_存量冻结档标签不越界(root_name):
     漂移发生在标记与注册表之间，而数据本身一直是干净的。
     """
     root = builder.GOLDEN_ROOT.parent / root_name
-    if not root.is_dir():
-        pytest.skip(f"{root_name} 不在盘上")
+    if root_name == "data_scout" and not (root / builder.VERSIONS_INDEX).exists():
+        # The retired Scout dataset is checked separately from today's golden data.
+        from trajectory_pipeline.tests.historical_golden import historical_text
+
+        root = tmp_path / root_name
+        (root / "v1").mkdir(parents=True)
+        for name in (builder.VERSIONS_INDEX, "v1/manifest.json", "v1/calibration.jsonl", "v1/holdout.jsonl"):
+            (root / name).write_text(historical_text(name, dataset=root_name), encoding="utf-8")
     versions_path = root / builder.VERSIONS_INDEX
-    if not versions_path.exists():
-        pytest.skip(f"{root_name} 没有版本索引")
     metas = [
         json.loads(line)
         for line in versions_path.read_text(encoding="utf-8").splitlines()
@@ -197,8 +189,7 @@ def test_存量冻结档标签不越界(root_name):
     for meta in metas:
         version = int(meta["version"])
         vdir = root / f"v{version}"
-        if not vdir.is_dir():
-            continue
+        assert vdir.is_dir(), vdir
         manifest_path = vdir / "manifest.json"
         declared = ""
         if manifest_path.exists():
@@ -283,13 +274,7 @@ def _agreement_vdir(
 
 def _agreement_json(root: pathlib.Path, tmp_path: pathlib.Path) -> dict:
     out_path = tmp_path / "agree.json"
-    rc, out, err = _run(
-        [
-            "--golden-root", str(root),
-            "agreement", "--version", "7",
-            "--json-out", str(out_path),
-        ]
-    )
+    rc, out, err = exercise(builder.run_agreement, golden_root=root, version=7, json_out=out_path)
     assert rc == 0, out + err
     return json.loads(out_path.read_text(encoding="utf-8"))
 

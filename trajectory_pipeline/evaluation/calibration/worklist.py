@@ -68,27 +68,20 @@ fail-closed 的两处
 
 from __future__ import annotations
 
-import argparse
 import json
 import pathlib
-import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 from trajectory_pipeline.evaluation.calibration import buckets as buckets_mod
 from trajectory_pipeline.evaluation.calibration import evidence as evidence_mod
 from trajectory_pipeline.evaluation.calibration import triage
-from trajectory_pipeline.evaluation.calibration.disagreement import read_cards
 from trajectory_pipeline.evaluation.calibration.snapshot import (
     HARD_DIM,
     PROVIDER_FROZEN_BRANCH,
     provider_kind,
 )
-from trajectory_pipeline.evaluation.golden.builder import (
-    GOLDEN_ROOT,
-    PIPELINE_ROOT,
-    _load_jsonl,
-)
+from trajectory_pipeline.evaluation.golden.builder import PIPELINE_ROOT, _load_jsonl
 from trajectory_pipeline.evaluation.golden.splits import SPLIT_FILES
 
 #: 派生数据的缺省根：与 ``agreement --emit-disagreements`` 的缺省**同一个**
@@ -572,15 +565,6 @@ def summarize_worklist(
 # --------------------------------------------------------------------------
 
 
-def _write_jsonl(path: pathlib.Path, rows: Sequence[Mapping[str, Any]]) -> pathlib.Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
-        encoding="utf-8",
-    )
-    return path
-
-
 def worklist_path(root: pathlib.Path | str, version: int) -> pathlib.Path:
     return pathlib.Path(root) / f"v{version}" / WORKLIST_FILE
 
@@ -631,313 +615,6 @@ def load_frozen_rows(golden_root: pathlib.Path | str, version: int) -> list[dict
     return rows
 
 
-# --------------------------------------------------------------------------
-# CLI
-# --------------------------------------------------------------------------
-
-
-def _cmd_build(args: argparse.Namespace) -> int:
-    cards_file = pathlib.Path(args.cards) if args.cards else cards_path(
-        args.out, args.version
-    )
-    if not cards_file.exists():
-        # 卡不存在 ≠ 卡是空的：前者是**没跑 agreement**，后者是这一版真没有分歧。
-        # 混成一个数，就会把「忘了先跑」读成「这批全都一致」。
-        raise WorklistError(
-            f"分歧卡不存在：{cards_file}\n"
-            f"先跑 `agreement --version {args.version} --emit-disagreements`"
-            "（worklist 是卡的视图，不自造判据）"
-        )
-    cards = read_cards(cards_file)
-    if not cards:
-        print(
-            f"⚠ {cards_file} 里 0 张分歧卡：先把 agreement 跑出卡，或者核对版本号"
-            f"（`agreement --version {args.version} --emit-disagreements`）"
-        )
-    rows = load_frozen_rows(args.golden_root, args.version)
-    worklist = build_worklist(cards, rows)
-
-    out_path = _write_jsonl(worklist_path(args.out, args.version), worklist)
-    stats = summarize_worklist(worklist)
-    print(
-        f"→ 已写 {out_path}（{stats['cards']} 条："
-        f"有建议 {stats['suggested']} / 待人判 {stats['cards'] - stats['suggested']}）"
-    )
-    for rule_id, n in stats["by_rule"].items():
-        print(f"    {rule_id:<24}{n:>4}  {rule_of(rule_id).bucket}")
-
-    # 尺子：条款原文单独一份。**现读**（不抄第二份到代码里）——条款改了重跑
-    # build 即可。读不到就**喊出来**，不静默少一条：人拿着没有尺子的表判桶，
-    # 会把「尺子没写」误判成「代码判错了」。
-    clauses_path_ = clauses_path(args.out, args.version)
-    try:
-        clauses = evidence_mod.load_clauses()
-    except (FileNotFoundError, ValueError) as exc:
-        print(f"⚠ 尺子取不到：{exc}")
-        print("   工作表的 scene 仍可用，但分支语义条款（D-4/D-5）没落盘——"
-              "判「该给哪个分支标签」时没有尺子可用")
-    else:
-        clauses_path_.parent.mkdir(parents=True, exist_ok=True)
-        wanted = list(dict.fromkeys(
-            [str(c.get("rubric_ref") or "") for c in cards]
-            + list(evidence_mod.DEFAULT_EXTRA_CLAUSES)
-        ))
-        clauses_path_.write_text(
-            evidence_mod.clauses_markdown(clauses, wanted), encoding="utf-8"
-        )
-        print(
-            f"→ 已写尺子 {clauses_path_}"
-            f"（{' / '.join(c for c in wanted if c)}）"
-        )
-
-    # 现场：反查回 P1 存档，把「页面长什么样」放进**人填的那张表**。
-    scenes = build_scenes(
-        cards,
-        rows,
-        p2_root=args.p2_root,
-        preview_chars=args.preview,
-    )
-    located = sum(1 for s in scenes.values() if s.get("found"))
-    print(
-        f"→ 现场读数：{located}/{len(scenes)} 条定位到存档"
-        f"（其余的会在表里明说「读不到」，不是「页面是空的」）"
-    )
-
-    sheet = worksheet_path(args.out, args.version)
-    if sheet.exists() and not args.overwrite:
-        # 人填到一半被冲掉是这里最贵的损坏：宁可让人显式 --overwrite。
-        print(f"→ 工作表已存在，**不覆盖**：{sheet}（要重来加 --overwrite）")
-    else:
-        _write_jsonl(sheet, build_worksheet(worklist, scenes))
-        print(f"→ 已写工作表 {sheet}（填 bucket / triage_by / triage_evidence 三栏）")
-        print("   每行带 scene 栏：现场读数（页面标题 / 每步观察 / 正文预览）"
-              "——判桶前先看它")
-        print(f"   尺子（分支语义 D-4 / D-5）在 {clauses_path_}")
-        print(
-            "   填完 → `triage import <工作表> --apply`"
-            "（校验后才进 data/triage/triage.jsonl）"
-        )
-    return 0
-
-
-def _cmd_status(args: argparse.Namespace) -> int:
-    path = pathlib.Path(args.worklist) if args.worklist else worklist_path(
-        args.out, args.version
-    )
-    worklist = load_worklist(path)
-
-    if args.triage:
-        triage_rows = triage.load_triage(args.triage)
-        assert triage_rows is not None
-    else:
-        # 缺省档：**不存在不算错**（首轮分诊之前它本来就不存在），但要念一句，
-        # 免得「0% 覆盖」被读成「工具坏了」。
-        default = triage.DEFAULT_TRIAGE_FILE
-        if default.exists():
-            triage_rows = triage.load_triage([str(default)])
-        else:
-            print(f"（分诊档 {default} 还不存在：本轮覆盖率按 0 算）")
-            triage_rows = []
-
-    stats = summarize_worklist(worklist, triage_rows)
-    pct = (100.0 * stats["triaged"] / stats["cards"]) if stats["cards"] else 0.0
-    print(
-        f"分诊进度 {stats['triaged']}/{stats['cards']} = {pct:.0f}%"
-        f" · 机器建议 {stats['suggested']} 条"
-        f"（接受 {stats['accepted']} / 改判 {stats['overridden']}）"
-    )
-    for bucket in buckets_mod.BUCKETS:
-        n = stats["by_bucket"].get(bucket, 0)
-        mark = "（只能人填）" if buckets_mod.is_human_only(bucket) else ""
-        print(f"  {bucket:<18}{n:>4}  {buckets_mod.owner_of(bucket)}{mark}")
-    if stats["by_bucket"].get(""):
-        print(f"  {'(未分诊)':<16}{stats['by_bucket']['']:>4}")
-    if stats["unmatched_triage"]:
-        print(
-            f"  ⚠ 有 {len(stats['unmatched_triage'])} 行分诊对不上本轮卡"
-            "（换了版本或卡已消失，不参与覆盖率）"
-        )
-    if stats["untriaged"]:
-        shown = ", ".join(stats["untriaged"][:5])
-        more = "…" if len(stats["untriaged"]) > 5 else ""
-        print(f"  待分诊：{shown}{more}")
-    return 0 if stats["fully_triaged"] else 1
-
-
-def _cmd_show(args: argparse.Namespace) -> int:
-    """把一张（或全部）分歧卡的**现场**与**尺子**摊开。
-
-    为什么要有它：工作表给的是「结论 + 一句话证据」，而 D-10 的判据原文是
-    「对照黄金集**预存档**的站点核验结论」——**预存档不在表里**。人判桶要回答
-    「这个页面到底是不是播放站」，不回现场就答不了。
-
-    只读：找不到现场就说找不到（``⚠`` 标记），**不返回空读数**——空读数会被
-    读成「页面里没有 video 标签」，那是把「没找到」当成「看到了没有」。
-    """
-    version = int(args.version)
-    cards = load_worklist(worklist_path(args.out, version))
-    rows = load_frozen_rows(args.golden_root, version)
-    row_by_id: dict[str, Mapping[str, Any]] = {}
-    for row in rows:
-        row_by_id.setdefault(str(row.get("golden_id") or ""), row)
-
-    if not args.all and not args.golden_id:
-        raise WorklistError(
-            "要么给 --golden-id <id>，要么给 --all：一条都不指 ⇒ 不知道要看哪张卡"
-        )
-
-    if args.golden_id:
-        picked = [
-            c for c in cards if str(c.get("golden_id") or "") == args.golden_id
-        ]
-        if not picked:
-            if args.golden_id in row_by_id:
-                raise WorklistError(
-                    f"{args.golden_id} 在冻结档 v{version} 里存在，但**不是本轮的"
-                    f"分歧卡**（{len(cards)} 张卡里没有它）——它是两侧一致的行，"
-                    "不用分诊"
-                )
-            raise WorklistError(
-                f"{args.golden_id} 不在本轮的 {len(cards)} 张卡里，"
-                f"冻结档 v{version} 里也找不到：版本对不上？"
-                f"（先跑 `worklist build --version {version}`）"
-            )
-    else:
-        picked = list(cards)
-
-    digests = []
-    for card in picked:
-        gid = str(card.get("golden_id") or "")
-        row = row_by_id.get(gid)
-        if row is None:
-            raise WorklistError(
-                f"卡上的 golden_id {gid!r} 在冻结档 v{version} 里找不到："
-                "卡与冻结档不是同一版，或者读错了版本号。"
-                "（拿旧卡配新档会让读数建立在过期的观察上）"
-            )
-        digests.append(
-            evidence_mod.card_digest(
-                card,
-                row,
-                p2_root=args.p2_root,
-                preview_chars=args.preview,
-            )
-        )
-
-    if args.all:
-        total = len(digests)
-        for i, digest in enumerate(digests, 1):
-            print(evidence_mod.render_compact(digest, index=i, total=total))
-            print()
-    else:
-        clauses = evidence_mod.load_clauses()
-        for digest in digests:
-            print(evidence_mod.render_card(digest, clauses))
-            print()
-
-    if args.json is not None:
-        path = (
-            pathlib.Path(args.json)
-            if args.json
-            else pathlib.Path(args.out) / f"v{version}" / EVIDENCE_FILE
-        )
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            "".join(json.dumps(d, ensure_ascii=False) + "\n" for d in digests),
-            encoding="utf-8",
-        )
-        print(f"→ 已写读数 {path}（{len(digests)} 条，派生数据不入库）")
-    return 0
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    ap = argparse.ArgumentParser(
-        prog="worklist",
-        description=(
-            "首轮分诊 worklist（方案 16 C-06）：给每张分歧卡贴机器事实与"
-            "至多一条建议桶，产出人填的工作表"
-        ),
-    )
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    def _common(p: argparse.ArgumentParser) -> None:
-        p.add_argument("--version", type=int, required=True, help="冻结版本号（v7 → 7）")
-        p.add_argument(
-            "--out", default=str(DEFAULT_CALIBRATION_ROOT),
-            help=f"派生数据根（缺省 {DEFAULT_CALIBRATION_ROOT}）",
-        )
-
-    p_build = sub.add_parser("build", help="从分歧卡派生 worklist + 工作表")
-    _common(p_build)
-    p_build.add_argument("--cards", default="", help="分歧卡路径（缺省 v{N}/disagreements.jsonl）")
-    p_build.add_argument(
-        "--golden-root", default=str(GOLDEN_ROOT), help="冻结档根（缺省 evaluation/golden/data）"
-    )
-    p_build.add_argument(
-        "--p2-root", default=str(PIPELINE_ROOT),
-        help=f"P1 存档根（缺省 {PIPELINE_ROOT}）——工作表的 scene 栏从这儿读现场",
-    )
-    p_build.add_argument(
-        "--preview", type=int, default=evidence_mod.DEFAULT_PREVIEW_CHARS,
-        help=f"正文预览字符数（缺省 {evidence_mod.DEFAULT_PREVIEW_CHARS}）",
-    )
-    p_build.add_argument("--overwrite", action="store_true", help="重写已存在的工作表（会冲掉人填的内容）")
-
-    p_status = sub.add_parser("status", help="归属进度：覆盖率 / 接受与改判（退出码 0 全覆盖 / 1 未满）")
-    _common(p_status)
-    p_status.add_argument("--worklist", default="", help="worklist 路径（缺省 v{N}/worklist.jsonl）")
-    p_status.add_argument(
-        "--triage", nargs="*", default=None,
-        help=f"分诊档（缺省 {triage.DEFAULT_TRIAGE_FILE}；显式给的路径不存在 = 退 2）",
-    )
-
-    p_show = sub.add_parser(
-        "show", help="读现场：把卡的存档观察与 rubric 条款原文摊开（只读）"
-    )
-    _common(p_show)
-    p_show.add_argument("--golden-id", default="", help="只看这一张卡")
-    p_show.add_argument("--all", action="store_true", help="本轮全部卡的紧凑读数")
-    p_show.add_argument(
-        "--golden-root", default=str(GOLDEN_ROOT), help="冻结档根（缺省 evaluation/golden/data）"
-    )
-    p_show.add_argument(
-        "--p2-root", default=str(PIPELINE_ROOT),
-        help=f"P1 存档根（缺省 {PIPELINE_ROOT}）",
-    )
-    p_show.add_argument(
-        "--preview", type=int, default=evidence_mod.DEFAULT_PREVIEW_CHARS,
-        help=f"正文预览字符数（缺省 {evidence_mod.DEFAULT_PREVIEW_CHARS}）",
-    )
-    p_show.add_argument(
-        "--json", nargs="?", const="", default=None,
-        help="导出结构化读数（不给路径时落派生目录 v{N}/evidence.jsonl）",
-    )
-
-    args = ap.parse_args(argv)
-    try:
-        if args.cmd == "build":
-            return _cmd_build(args)
-        if args.cmd == "status":
-            return _cmd_status(args)
-        return _cmd_show(args)
-    except (WorklistError, triage.TriageError) as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        print("退出码 2（输入不成立）：这不是「驳回」，是 worklist 没跑起来", file=sys.stderr)
-        return 2
-    except (FileNotFoundError, ValueError) as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        print("退出码 2（输入不成立）：读数取不到——rubric 文档或存档有问题", file=sys.stderr)
-        return 2
-
-
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
-
-
 __all__ = [
     "CARDS_FILE",
     "CLAUSES_FILE",
@@ -960,7 +637,6 @@ __all__ = [
     "facts_of",
     "load_frozen_rows",
     "load_worklist",
-    "main",
     "rule_of",
     "suggest",
     "summarize_worklist",

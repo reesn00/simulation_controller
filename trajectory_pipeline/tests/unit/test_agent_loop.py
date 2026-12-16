@@ -2009,3 +2009,37 @@ class Test记账范围只认非终局动作:
         # ``player_ok`` 是另一条路径（本页没有播放器证据），这里不钉。
         assert len(ctx.llm.calls) == 1
         assert not [k for k in ctx.kinds if k == "inject_guidance"]
+
+
+class TestPlaybackDelivery:
+    @staticmethod
+    def done(*urls):
+        return {"done": True, "report": {"reached": True, "why": "正片已播放",
+                "selected": [{"url": u, "why": "播放页"} for u in urls]}}
+
+    @pytest.mark.parametrize("bad", [(), ("https://fabricated.test/",), ("https://search.test/",)])
+    async def test_retry_requires_current_page(self, bad):
+        url = "https://video.test/episode/1"
+        llm = FakeAgentLLM([self.done(*bad), self.done(url)])
+        ctx = await _run(llm, initial=_obs(url=url),
+                         task=AgentTask(title="剧集", url="https://search.test/", min_urls=1))
+        assert len(llm.calls) == 2
+        assert ctx.outcome.report["selected"] == [{"url": url, "why": "播放页"}]
+        assert ctx.outcome.selected[0].url == url
+        assert "report.selected" in llm.calls[0][0]["content"]
+        assert "当前观察" in llm.calls[1][-1]["content"]
+
+    async def test_never_fill_url_or_exceed_budget(self):
+        ctx = await _run(FakeAgentLLM([self.done(), self.done("https://x.test/")]),
+                         task=AgentTask(title="剧集", url="https://x.test/", min_urls=1),
+                         budget=AgentBudget(max_steps=4, max_llm_calls=1))
+        assert len(ctx.llm.calls) == 1 and not ctx.outcome.reached
+        assert ctx.outcome.report is None
+
+    async def test_distinct_urls_must_be_observed(self):
+        url = "https://video.test/episode/1"
+        other = "https://video.test/episode/2"
+        ctx = await _run(FakeAgentLLM([self.done(url, url), self.done(url, other)]),
+                         task=AgentTask(title="剧集", url=url, min_urls=2),
+                         initial=_obs(url=url, links=(("下一集", other),)))
+        assert len(ctx.llm.calls) == 2 and len(ctx.outcome.selected) == 2

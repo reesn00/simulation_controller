@@ -20,10 +20,8 @@
 用例都要带上同一份冻结的 60 行里的几行。
 """
 
-import io
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -92,13 +90,6 @@ def _pools(*, fixed: int = 2) -> tuple[dict, dict]:
 
 def _tmp(tmp_path: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path]:
     return tmp_path / "golden", tmp_path / "cal"
-
-
-def _run_main(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        rc = gate.main(argv)
-    return rc, out.getvalue(), err.getvalue()
 
 
 # ── 1. 正常路径 ─────────────────────────────────────────────
@@ -414,54 +405,6 @@ def test_no_emit可用盘上已有的快照(tmp_path):
 
 
 # ── 5. CLI：1 与 2 分开报 ───────────────────────────────────
-
-
-def test_CLI驳回报1并说清不是修门(tmp_path):
-    golden_root, cal = _tmp(tmp_path)
-    base, _ = _pools()
-    _version(golden_root, 7, **base)
-    _version(golden_root, 8, **base)
-
-    rc, out, _ = _run_main([
-        "--golden-root", str(golden_root),
-        "--calibration-root", str(cal),
-    ])
-    assert rc == gate.EXIT_REJECT
-    assert "驳回" in out
-    assert "修改动" in out
-
-
-def test_CLI测不成报2且不叫驳回(tmp_path):
-    golden_root, cal = _tmp(tmp_path)
-    base, _ = _pools()
-    _version(golden_root, 7, **base)
-
-    rc, _, err = _run_main([
-        "--golden-root", str(golden_root),
-        "--calibration-root", str(cal),
-    ])
-    assert rc == gate.EXIT_UNABLE
-    assert "测不成" in err
-    assert "不是驳回" in err
-
-
-def test_CLI落报告带gate_meta(tmp_path):
-    golden_root, cal = _tmp(tmp_path)
-    base, curr = _pools(fixed=2)
-    _version(golden_root, 7, **base)
-    _version(golden_root, 8, **curr)
-    out_json = tmp_path / "report.json"
-
-    rc, _, _ = _run_main([
-        "--golden-root", str(golden_root),
-        "--calibration-root", str(cal),
-        "--json-out", str(out_json),
-    ])
-    assert rc == gate.EXIT_PASS
-    report = json.loads(out_json.read_text(encoding="utf-8"))
-    assert report["gate_meta"]["baseline_version"] == 7
-    assert report["gate_meta"]["current_version"] == 8
-    assert report["gate_meta"]["emitted"] is True
 
 
 def test_分诊与目标桶透传(tmp_path):

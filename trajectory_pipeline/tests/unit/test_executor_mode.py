@@ -185,163 +185,6 @@ class TestRunConfig字段:
             Orchestrator(None, None, executor_mode=AGENT)
 
 
-class TestCLI注入:
-    """CLI 是唯一的边界层：LLM 客户端在那里组装，``executor`` 不 import
-    ``llm``（01-架构总览 L26-50）。这里盯的是「要 agent 而后端配不齐」时
-    的处置——**缺件即报错，不猜**（与 ``--perceptor llm`` 同款口径）。"""
-
-    KEYS = ("TRAJECTORY_LLM_BASE_URL", "TRAJECTORY_LLM_MODEL",
-            "TRAJECTORY_LLM_API_KEY",
-            # 升配三键（A2a-4）：不一起清掉，配齐了主后端的用例会被
-            # 环境里残留的 ESCALATE 键污染——「无升配」的断言会 silently
-            # 变成「有升配」，而那条用例照绿。
-            "TRAJECTORY_LLM_ESCALATE_BASE_URL",
-            "TRAJECTORY_LLM_ESCALATE_MODEL",
-            "TRAJECTORY_LLM_ESCALATE_API_KEY")
-
-    @pytest.fixture
-    def clean_llm_env(self, monkeypatch):
-        for k in self.KEYS:
-            monkeypatch.delenv(k, raising=False)
-
-    def test_默认是scripted且不去造后端(self, monkeypatch):
-        from trajectory_pipeline.executor import cli
-
-        monkeypatch.delenv(ENV_EXECUTOR_MODE, raising=False)
-        mode, backend, banner = cli._resolve_executor(None)
-        assert mode == SCRIPTED and backend is None
-        assert "scripted" in banner and not banner.startswith("[FAIL]")
-
-    def test_要agent但没配后端则挡在开浏览器之前(self, monkeypatch, clean_llm_env):
-        from trajectory_pipeline.executor import cli
-
-        monkeypatch.setenv(ENV_EXECUTOR_MODE, "agent")
-        mode, backend, banner = cli._resolve_executor(None)
-        assert mode == "" and backend is None
-        assert banner.startswith("[FAIL]")
-        # 说清缺什么、以及不配就该怎么跑
-        assert "TRAJECTORY_LLM_" in banner
-        assert SCRIPTED in banner
-
-    def test_配齐了才给后端(self, monkeypatch, clean_llm_env):
-        from trajectory_pipeline.executor import cli
-
-        monkeypatch.setenv(ENV_EXECUTOR_MODE, "agent")
-        monkeypatch.setenv("TRAJECTORY_LLM_BASE_URL", "http://127.0.0.1:8000/v1")
-        monkeypatch.setenv("TRAJECTORY_LLM_MODEL", "fake-model")
-        mode, backend, banner = cli._resolve_executor(None)
-        assert mode == AGENT
-        assert backend is not None and backend.escalate is None
-        assert not banner.startswith("[FAIL]")
-        # 升配未配置这件事要**写在明面上**，别让人以为它已经能升配了
-        assert "升配" in banner
-        # 解析器必须是真的那个（剥 think + 抠 fence），不然带 <think> 的
-        # 输出会直接进协议解析——那条路径的失败形态看着像模型笨。
-        raw = '<think>想想</think>\n```json\n{"tool": "click", "ref": "e1",' \
-              ' "params": {}, "done": false}\n```'
-        got = backend.json_of(raw)
-        assert got is not None and got["tool"] == "click" and got["ref"] == "e1"
-
-    def test_拼错则挡下且不静默跑成scripted(
-            self, monkeypatch, clean_llm_env):
-        from trajectory_pipeline.executor import cli
-
-        # ⚠️ **后端要显式配**：这条测的是「大小写/空白容错」，不是
-        # 「没后端怎么办」。``tests/conftest.py`` 会清空 ``TRAJECTORY_LLM_*``
-        # （测试永不真连后端），不在这里补上就会走「要 agent 但没后端」
-        # 的 FAIL 出口，mode 是空串——这条用例曾在开发机靠**环境里残留的
-        # 真实键**通过，属于随机器状态漂移的假绿。
-        monkeypatch.setenv("TRAJECTORY_LLM_BASE_URL", "http://127.0.0.1:8000/v1")
-        monkeypatch.setenv("TRAJECTORY_LLM_MODEL", "fake-model")
-        monkeypatch.setenv(ENV_EXECUTOR_MODE, "Agent ")
-        assert cli._resolve_executor(None)[0] == AGENT      # 大小写/空白容错
-        monkeypatch.setenv(ENV_EXECUTOR_MODE, "agnt")
-        mode, _, banner = cli._resolve_executor(None)
-        assert mode == "" and banner.startswith("[FAIL]")
-
-
-class Test参数门:
-    """``--executor-mode`` 参数门（A3-1 转正，方案 13 §6.1）。
-
-    优先级：参数 > 环境变量 > 默认 scripted。环境变量保留到 A3 结束再撤
-    （老机器脚本不一夜改完），两条门同一套「缺件即报错」纪律。proberun
-    不加这个参数（沿用 discovery-path 先例：灰度只在 run 子命令开）。
-    """
-
-    @pytest.fixture
-    def clean_llm_env(self, monkeypatch):
-        for k in TestCLI注入.KEYS:
-            monkeypatch.delenv(k, raising=False)
-
-    @staticmethod
-    def _set_main(monkeypatch):
-        monkeypatch.setenv("TRAJECTORY_LLM_BASE_URL", "http://127.0.0.1:8000/v1")
-        monkeypatch.setenv("TRAJECTORY_LLM_MODEL", "fake-model")
-
-    def test_参数优先于环境变量(self, monkeypatch, clean_llm_env):
-        """环境里残留 scripted（或没配），参数显式 agent 就照 agent 走。"""
-        from trajectory_pipeline.executor import cli
-
-        monkeypatch.setenv(ENV_EXECUTOR_MODE, "scripted")
-        self._set_main(monkeypatch)
-        mode, backend, banner = cli._resolve_executor(AGENT)
-        assert mode == AGENT and backend is not None
-        # banner 写明走的是哪扇门——读日志的人要知道这批是参数定的
-        assert "--executor-mode" in banner
-
-    def test_参数显式scripted压住环境变量agent(self, monkeypatch, clean_llm_env):
-        """反向优先级同样要钉：环境里残留 agent（上一批灰度的 shell 忘了
-        关），参数显式 scripted 就照常跑 scripted 批——不被迫去造后端。"""
-        from trajectory_pipeline.executor import cli
-
-        monkeypatch.setenv(ENV_EXECUTOR_MODE, "agent")
-        mode, backend, banner = cli._resolve_executor(SCRIPTED)
-        assert mode == SCRIPTED and backend is None
-        assert not banner.startswith("[FAIL]")
-        assert "--executor-mode" in banner
-
-    def test_缺省参数回退环境变量(self, monkeypatch, clean_llm_env):
-        """不传参数（None）= 走环境变量——A2a 的行为原样保留。"""
-        from trajectory_pipeline.executor import cli
-
-        monkeypatch.setenv(ENV_EXECUTOR_MODE, "agent")
-        self._set_main(monkeypatch)
-        mode, backend, _ = cli._resolve_executor(None)
-        assert mode == AGENT and backend is not None
-
-    def test_run有参数门而proberun没有(self):
-        """灰度只在 run 子命令开（方案 13 §6.1）——参数集与取值集
-        钉在解析器上：proberun 多了这扇门就是有人破了先例。"""
-        import argparse
-
-        from trajectory_pipeline.executor.cli import build_parser
-
-        parser = build_parser()
-        sub = next(a for a in parser._actions
-                   if isinstance(a, argparse._SubParsersAction))
-
-        def _options(p):
-            return {s for a in p._actions for s in a.option_strings}
-
-        assert "--executor-mode" in _options(sub.choices["run"])
-        assert "--executor-mode" not in _options(sub.choices["proberun"])
-
-    def test_参数集与封闭集同源(self):
-        """argparse choices 用 ``EXECUTOR_MODES`` 本身——「参数有哪些值」
-        与「模式有哪些值」一个产地；parser 层面多一个值就是改 mode.py
-        的事，不该在两处各维护一份名单。"""
-        import argparse
-
-        from trajectory_pipeline.executor.cli import build_parser
-
-        parser = build_parser()
-        sub = next(a for a in parser._actions
-                   if isinstance(a, argparse._SubParsersAction))
-        action = next(a for a in sub.choices["run"]._actions
-                      if "--executor-mode" in a.option_strings)
-        assert tuple(action.choices) == EXECUTOR_MODES
-
-
 class Test依赖方向:
     """``common ← llm ← {taskgen, perception, rationale}``，``executor`` 只
     依赖 ``perception`` 的协议（01-架构总览 L26-50）。
@@ -540,7 +383,7 @@ class Test分派:
             assert role == "article"
 
     async def test_分派恰好两处_且只在两条链的入口(self):
-        """模式判断**恰好两处**：站点链一处、中间页链一处。
+        """执行分派只有两处。run 另外有一处聚合与未知片名任务的准入检查。
 
         为什么是 2 而不是 1（A2b 从 1 涨上来的）：run 的执行流有两条
         独立的遍历链，各有一个入口，入口之下必须先分派才能组装参数
@@ -559,7 +402,7 @@ class Test分派:
         assert text.count("self._mode ==") == 2
 
         tree = ast.parse(text)
-        found: list[str] = []
+        found = []
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
@@ -569,9 +412,19 @@ class Test分派:
                     and isinstance(sub.left, ast.Attribute)
                     and sub.left.attr == "_mode"
                 ):
-                    found.append(node.name)
-        assert sorted(found) == ["_intermediate_visit", "_visit_guarded"]
-        assert text.count("self._mode !=") == 0
+                    found.append((node.name, ast.unparse(sub)))
+        assert sorted(found) == [
+            ("_intermediate_visit", "self._mode == AGENT"),
+            ("_visit_guarded", "self._mode == AGENT"),
+            ("run", "self._mode != AGENT"),
+        ]
+
+    @pytest.mark.parametrize("scope", ["aggregate", "unknown_title"])
+    async def test_scoped_tasks_rejected_before_scripted_dispatch(self, scope):
+        orch = Orchestrator(None, None, RunConfig(executor_mode="scripted"))
+        with pytest.raises(ValueError, match="agent"):
+            await orch.run("T1", "", search_query="q", user_prompt="u",
+                           provenance={"task_scope": scope})
 
 
 class TestLLM调用账本:
@@ -663,88 +516,3 @@ class TestLLM调用账本:
         )
         assert rec.llm_calls == []
         assert rec.to_json()["llm_calls"] == []
-
-
-class Test升配后端:
-    """``TRAJECTORY_LLM_ESCALATE_*`` 三键的落地（方案 13 §3.5 G2，A2a-4）。
-
-    三态口径：全没配 = 无升配（不 fail）；全配 = 接上；配一半 =
-    挡下报错——「缺件即报错，不猜」与主后端同纪律（半配静默当无升配，
-    那一半配置就成了没人读的尸体）。
-    """
-
-    @pytest.fixture
-    def clean_env(self, monkeypatch):
-        for k in TestCLI注入.KEYS:
-            monkeypatch.delenv(k, raising=False)
-
-    @staticmethod
-    def _set_main(monkeypatch):
-        monkeypatch.setenv("TRAJECTORY_LLM_BASE_URL", "http://127.0.0.1:8000/v1")
-        monkeypatch.setenv("TRAJECTORY_LLM_MODEL", "fake-model")
-
-    def test_三键全没配则无升配且不报错(self, monkeypatch, clean_env):
-        from trajectory_pipeline.executor import cli
-
-        self._set_main(monkeypatch)
-        monkeypatch.setenv(ENV_EXECUTOR_MODE, "agent")
-        mode, backend, banner = cli._resolve_executor(None)
-        assert mode == AGENT
-        assert backend is not None and backend.escalate is None
-        assert "升配" in banner and "未配置" in banner
-
-    def test_三键配齐则升配接上(self, monkeypatch, clean_env):
-        from trajectory_pipeline.executor import cli
-
-        self._set_main(monkeypatch)
-        monkeypatch.setenv(ENV_EXECUTOR_MODE, "agent")
-        monkeypatch.setenv("TRAJECTORY_LLM_ESCALATE_BASE_URL",
-                           "http://api.example.com/v1")
-        monkeypatch.setenv("TRAJECTORY_LLM_ESCALATE_MODEL", "big-model")
-        monkeypatch.setenv("TRAJECTORY_LLM_ESCALATE_API_KEY", "esc-secret")
-        mode, backend, banner = cli._resolve_executor(None)
-        assert mode == AGENT and backend is not None
-        esc_cfg = backend.escalate.cfg
-        assert esc_cfg.model == "big-model"
-        assert esc_cfg.api_key == "esc-secret"
-        # 凭据红线：banner 进终端与日志，绝不带 key
-        assert "esc-secret" not in banner
-        assert "big-model" in banner
-
-    @pytest.mark.parametrize("partial", [
-        {"TRAJECTORY_LLM_ESCALATE_BASE_URL": "http://api.example.com/v1"},
-        {"TRAJECTORY_LLM_ESCALATE_MODEL": "big-model"},
-    ])
-    def test_只配一半则挡下并说明缺什么(self, monkeypatch, clean_env, partial):
-        from trajectory_pipeline.executor import cli
-
-        self._set_main(monkeypatch)
-        for k, v in partial.items():
-            monkeypatch.setenv(k, v)
-        backend, why = cli._make_agent_backend()
-        assert backend is None
-        assert "升配" in why                     # 说清是哪一端配置不合法
-        assert "TRAJECTORY_LLM_ESCALATE_" in why  # 给出能照着改的键名
-
-    def test_描述文案两种形态(self):
-        from trajectory_pipeline.executor import cli
-
-        class _Cfg:
-            def __init__(self, model):
-                self.model = model
-
-        class _Client:
-            def __init__(self, model):
-                self.cfg = _Cfg(model)
-
-        from trajectory_pipeline.executor.agent_loop import AgentBackend
-        plain = AgentBackend(client=_Client("main-7b"),
-                             json_of=lambda raw: None)
-        assert "main-7b" in cli._describe_agent(plain)
-        assert "未配置" in cli._describe_agent(plain)
-        with_esc = AgentBackend(client=_Client("main-7b"),
-                                json_of=lambda raw: None,
-                                escalate=_Client("big-model"))
-        text = cli._describe_agent(with_esc)
-        assert "main-7b" in text and "big-model" in text
-        assert "未配置" not in text

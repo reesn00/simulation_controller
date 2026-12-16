@@ -17,10 +17,9 @@ C-17（回归集切片与冻结守卫）。
 重冻结若重新洗牌，v7 与 v6 就不是同一批行，那个 74.7% 立刻失去对照意义。
 """
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -69,13 +68,6 @@ def _read_jsonl(path: pathlib.Path) -> list[dict]:
         for line in path.read_text(encoding="utf-8").splitlines()
         if line.strip()
     ]
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        rc = builder.main(argv)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _make_v6(
@@ -201,10 +193,7 @@ def test_回归切片为0时不切():
 
 def test_继承式重冻结_行原样带过来(tmp_path):
     root = _make_v6(tmp_path / "golden")
-    rc, out, _ = _run([
-        "--golden-root", str(root), "freeze",
-        "--version", "7", "--from-version", "6", "--regression", "20",
-    ])
+    rc, out, _ = exercise(builder.run_freeze, golden_root=root, version=7, from_version=6, regression=20)
     assert rc == 0, out
 
     v6_calib = _read_jsonl(root / "v6" / "calibration.jsonl")
@@ -243,14 +232,9 @@ def test_继承式重冻结_行原样带过来(tmp_path):
 
 def test_继承式重冻结_回归集原样带过来(tmp_path):
     root = _make_v6(tmp_path / "golden")
-    assert _run([
-        "--golden-root", str(root), "freeze",
-        "--version", "7", "--from-version", "6", "--regression", "20",
-    ])[0] == 0
+    assert exercise(builder.run_freeze, golden_root=root, version=7, from_version=6, regression=20)[0] == 0
     # 再继承一次，不给 --regression：已有回归集原样带过来，不是"没切"
-    rc, _, _ = _run([
-        "--golden-root", str(root), "freeze", "--version", "8", "--from-version", "7",
-    ])
+    rc, _, _ = exercise(builder.run_freeze, golden_root=root, version=8, from_version=7)
     assert rc == 0
     assert _read_jsonl(root / "v8" / "regression.jsonl") == _read_jsonl(
         root / "v7" / "regression.jsonl"
@@ -262,24 +246,15 @@ def test_继承式重冻结_回归集原样带过来(tmp_path):
 def test_回归集不得重切(tmp_path):
     """已冻结的回归集再切一次 = 把"原本判对的"换成"这次判对的"，必须拒绝。"""
     root = _make_v6(tmp_path / "golden")
-    assert _run([
-        "--golden-root", str(root), "freeze",
-        "--version", "7", "--from-version", "6", "--regression", "20",
-    ])[0] == 0
-    rc, _, err = _run([
-        "--golden-root", str(root), "freeze",
-        "--version", "8", "--from-version", "7", "--regression", "10",
-    ])
+    assert exercise(builder.run_freeze, golden_root=root, version=7, from_version=6, regression=20)[0] == 0
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, version=8, from_version=7, regression=10)
     assert rc == 2
     assert "不得重切" in err
 
 
 def test_继承不存在的版本_报错(tmp_path):
     root = _make_v6(tmp_path / "golden")
-    rc, _, err = _run([
-        "--golden-root", str(root), "freeze",
-        "--version", "9", "--from-version", "8",
-    ])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, version=9, from_version=8)
     assert rc == 2
     assert "只能继承已冻结的版本" in err
 
@@ -287,9 +262,7 @@ def test_继承不存在的版本_报错(tmp_path):
 def test_不切回归集时不写空文件(tmp_path):
     """未切就如实记 0 且不落文件——空文件会让"有没有回归门"多出一个判据。"""
     root = _make_v6(tmp_path / "golden")
-    rc, _, _ = _run([
-        "--golden-root", str(root), "freeze", "--version", "7", "--from-version", "6",
-    ])
+    rc, _, _ = exercise(builder.run_freeze, golden_root=root, version=7, from_version=6)
     assert rc == 0
     assert not (root / "v7" / "regression.jsonl").exists()
     manifest = json.loads((root / "v7" / "manifest.json").read_text(encoding="utf-8"))
@@ -302,20 +275,14 @@ def test_不切回归集时不写空文件(tmp_path):
 
 def _freeze_with_regression(tmp_path: pathlib.Path) -> pathlib.Path:
     root = _make_v6(tmp_path / "golden")
-    assert _run([
-        "--golden-root", str(root), "freeze",
-        "--version", "7", "--from-version", "6", "--regression", "20",
-    ])[0] == 0
+    assert exercise(builder.run_freeze, golden_root=root, version=7, from_version=6, regression=20)[0] == 0
     return root
 
 
 def test_agreement头条不含回归集与持有集(tmp_path):
     root = _freeze_with_regression(tmp_path)
     out_json = tmp_path / "agr.json"
-    rc, stdout, _ = _run([
-        "--golden-root", str(root), "agreement", "--version", "7",
-        "--json-out", str(out_json),
-    ])
+    rc, stdout, _ = exercise(builder.run_agreement, golden_root=root, version=7, json_out=out_json)
     assert rc == 0, stdout
     data = json.loads(out_json.read_text(encoding="utf-8"))
 
@@ -342,7 +309,7 @@ def test_agreement_回归集被改过就当场报错(tmp_path):
     rows[idx]["golden"]["label"] = rows[idx]["code"]["branch"]
     _write_jsonl(path, rows)
 
-    rc, _, err = _run(["--golden-root", str(root), "agreement", "--version", "7"])
+    rc, _, err = exercise(builder.run_agreement, golden_root=root, version=7)
     assert rc == 2
     assert "回归集不得改动" in err
 
@@ -353,10 +320,7 @@ def test_agreement_回归集被改过就当场报错(tmp_path):
 def test_快照三档全收但回归集不出分歧卡(tmp_path):
     root = _freeze_with_regression(tmp_path)
     outdir = tmp_path / "cal"
-    rc, _, _ = _run([
-        "--golden-root", str(root), "agreement", "--version", "7",
-        "--emit-disagreements", str(outdir),
-    ])
+    rc, _, _ = exercise(builder.run_agreement, golden_root=root, version=7, emit_disagreements=outdir)
     assert rc == 0
 
     snap = snapshot.load_snapshot(outdir / "v7" / "snapshot.json")
@@ -435,10 +399,7 @@ def _make_v6_stale(root: pathlib.Path) -> pathlib.Path:
 
 def test_刷新评分_只换pred侧不动金标与切分(tmp_path):
     root = _make_v6_stale(tmp_path / "golden")
-    assert _run([
-        "--golden-root", str(root), "freeze", "--version", "7",
-        "--from-version", "6", "--regression", "3",
-    ])[0] == 0
+    assert exercise(builder.run_freeze, golden_root=root, version=7, from_version=6, regression=3)[0] == 0
     v7_manifest = json.loads(
         (root / "v7" / "manifest.json").read_text(encoding="utf-8")
     )
@@ -449,10 +410,7 @@ def test_刷新评分_只换pred侧不动金标与切分(tmp_path):
         + _read_jsonl(root / "v7" / "holdout.jsonl")
     }
 
-    rc, out, err = _run([
-        "--golden-root", str(root), "freeze", "--version", "8",
-        "--from-version", "7", "--refresh-scores",
-    ])
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, version=8, from_version=7, refresh_scores=True)
     assert rc == 0, (out, err)
 
     v8_rows = {
@@ -514,20 +472,14 @@ def test_刷新评分_候选缺id则退2且不写任何文件(tmp_path):
     留着旧分数看起来像刷过了，实际 pred 侧仍是过期的那批——比不刷更坏。
     """
     root = _make_v6_stale(tmp_path / "golden")
-    assert _run([
-        "--golden-root", str(root), "freeze", "--version", "7",
-        "--from-version", "6",
-    ])[0] == 0
+    assert exercise(builder.run_freeze, golden_root=root, version=7, from_version=6)[0] == 0
     # candidates 里删掉一行
     cands = _read_jsonl(root / builder.CANDIDATES_FILE)
     dropped = cands.pop(0)
     _write_jsonl(root / builder.CANDIDATES_FILE, cands)
 
     versions_before = (root / builder.VERSIONS_INDEX).read_text(encoding="utf-8")
-    rc, _, err = _run([
-        "--golden-root", str(root), "freeze", "--version", "8",
-        "--from-version", "7", "--refresh-scores",
-    ])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, version=8, from_version=7, refresh_scores=True)
     assert rc == 2
     assert dropped["golden_id"] in err
     # 一个文件都不许写
@@ -538,10 +490,7 @@ def test_刷新评分_候选缺id则退2且不写任何文件(tmp_path):
 def test_没刷新评分时要喊一声(tmp_path):
     """S3：带着上一版的旧分数走而不报，读数会被当成当前评分器的输出。"""
     root = _make_v6_stale(tmp_path / "golden")
-    rc, out, err = _run([
-        "--golden-root", str(root), "freeze", "--version", "7",
-        "--from-version", "6",
-    ])
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, version=7, from_version=6)
     assert rc == 0, (out, err)
     assert "未刷新评分" in err
     assert "--refresh-scores" in err
@@ -555,8 +504,6 @@ def test_没刷新评分时要喊一声(tmp_path):
 def test_刷新评分必须配继承(tmp_path):
     """不继承的冻结本来就直接读 candidates 的评分字段，没有「旧分数」这回事。"""
     root = _make_v6_stale(tmp_path / "golden")
-    rc, _, err = _run([
-        "--golden-root", str(root), "freeze", "--version", "7", "--refresh-scores",
-    ])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, version=7, refresh_scores=True)
     assert rc == 2
     assert "--from-version" in err

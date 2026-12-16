@@ -23,25 +23,14 @@ H-8 —— ``--refresh-gold`` 的 ``filled`` 是**全局**守卫：只要有一�
 
 from __future__ import annotations
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 from trajectory_pipeline.evaluation.golden import builder
 
 
 # ── 工具 ────────────────────────────────────────────────────────────
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        try:
-            rc = builder.main(argv)
-        except SystemExit as exc:  # pragma: no cover - argparse 只该在用法错时退
-            rc = int(exc.code or 0)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _dump(path: pathlib.Path, rows: list[dict]) -> None:
@@ -239,12 +228,7 @@ def test_轨迹级改判生效_站点行没变也不退2(tmp_path):
         ],
     )
 
-    rc, out, err = _run(
-        [
-            "--golden-root", str(root),
-            "freeze", "--from-version", "7", "--refresh-label",
-        ]
-    )
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_label=True)
     assert rc == 0, err
 
     traj = _read(root / "v8" / builder.TRAJECTORIES_FILE)
@@ -276,12 +260,7 @@ def test_轨迹行没有标注就原样跳过(tmp_path):
         _site_anns(g1={"label": "blocked", "reviewed_by": "人核乙"}),
     )
 
-    rc, _, err = _run(
-        [
-            "--golden-root", str(root),
-            "freeze", "--from-version", "7", "--refresh-label",
-        ]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_label=True)
     assert rc == 0, err
     traj = _read(root / "v8" / builder.TRAJECTORIES_FILE)
     assert traj[0]["golden"] is None  # 没人核过，不凭空写 golden
@@ -311,12 +290,7 @@ def test_部分站点有分_其余行分数原样保留(tmp_path):
         _site_anns(g1={"dims": {"d5": 5}}),  # 只有 g1 给了新分数
     )
 
-    rc, _, err = _run(
-        [
-            "--golden-root", str(root),
-            "freeze", "--from-version", "7", "--refresh-gold",
-        ]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_gold=True)
     assert rc == 0, err
 
     rows = {
@@ -350,12 +324,7 @@ def test_只有轨迹级分数_不清空站点行(tmp_path):
         + [_ann("T001__r1", dims={"d5": 5})],
     )
 
-    rc, _, err = _run(
-        [
-            "--golden-root", str(root),
-            "freeze", "--from-version", "7", "--refresh-gold",
-        ]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_gold=True)
     assert rc == 0, err
 
     rows = {
@@ -394,12 +363,7 @@ def test_分数与冻结行一致就退2_不耗版本号(tmp_path):
         ),
     )
 
-    rc, _, err = _run(
-        [
-            "--golden-root", str(root),
-            "freeze", "--from-version", "7", "--refresh-gold",
-        ]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_gold=True)
     assert rc == 2
     assert "没有需要重挂的金标" in err
     assert not (root / "v8").exists()
@@ -425,12 +389,7 @@ def test_没给分数的行连行内容都不动(tmp_path):
         for r in _read(root / "v7" / f"{split}.jsonl")
     }.items()}
 
-    rc, _, err = _run(
-        [
-            "--golden-root", str(root),
-            "freeze", "--from-version", "7", "--refresh-gold",
-        ]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_gold=True)
     assert rc == 0, err
 
     after = {

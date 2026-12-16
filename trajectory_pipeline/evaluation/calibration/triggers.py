@@ -34,10 +34,8 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import pathlib
-import sys
 from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
@@ -279,7 +277,7 @@ class JudgePair:
 def load_judge_pairs(path: pathlib.Path | str) -> list[JudgePair]:
     """读 judge 逐行读数（JSON / JSONL），按 ``(golden_id, dimension)`` 成对。
 
-    ⚠️ **这份文件今天不存在**（``evaluation.cli --json`` 的行键是
+    ⚠️ **这份文件今天不存在**（``evaluation.service --json`` 的行键是
     ``sample_id``，不是 ``golden_id``），所以 T-2 / T-3 默认是**测不成**。
     缺的键**直接抛**，不做「按 sample_id / url 猜一个键出来」——那会让
     kappa 建在一个配不上的分母上，而 kappa 对配对样本量极敏感
@@ -328,7 +326,7 @@ def _judge_gap(pairs: Sequence[JudgePair] | None) -> str:
     """为什么 T-2 / T-3 测不成（**两条独立理由**，缺一都不该改成"能测"）。"""
     if pairs is None:
         return (
-            "judge 逐行 pred 不落盘：`evaluation.cli --include-llm-judge` 的行键是 "
+            "judge 逐行 pred 不落盘：`evaluation.service --include-llm-judge` 的行键是 "
             "sample_id，与快照的 golden_id 配不上（`--judge-report` 也没有可给的文件）"
         )
     if not pairs:
@@ -510,7 +508,7 @@ def evaluate(
 
     报告里 :data:`judged` **恒为 ``None``**：本命令不判合格/不合格（D-C9
     读数先行）。``measurable`` 是逐条信号给的——一条都测不出来时
-    :func:`main` 退 2。
+    编排阶段报告输入错误。
     """
     stats = clause_stats(snapshot, split=split)
     t1 = t1_disagreement_rate(stats)
@@ -642,11 +640,6 @@ def _render_reading(signal_id: str, reading: Mapping[str, Any]) -> str:
     return f"{reading['clause']} · " + " · ".join(parts)
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-
 def report_path(root: pathlib.Path | str, version: int) -> pathlib.Path:
     return pathlib.Path(root) / f"v{version}" / REPORT_FILE
 
@@ -659,84 +652,6 @@ def load_snapshot_for(root: pathlib.Path | str, version: int) -> dict[str, Any]:
             f"先跑 `agreement --version {version} --emit-disagreements`"
         )
     return load_snapshot(path)
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-        sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    ap = argparse.ArgumentParser(
-        prog="triggers",
-        description=(
-            "触发读数 T-1～T-4（方案 16 C-16）：只出读数，不判合格；"
-            "触发 ≠ 归因"
-        ),
-    )
-    ap.add_argument("--version", type=int, required=True, help="冻结版本号（v7 → 7）")
-    ap.add_argument(
-        "--out", default=str(DEFAULT_CALIBRATION_ROOT), help="派生数据根（缺省同上）"
-    )
-    ap.add_argument(
-        "--snapshot", default="", help="快照路径（缺省 v{N}/snapshot.json）"
-    )
-    ap.add_argument(
-        "--split", default=HEADLINE_SPLIT,
-        help=f"读哪一档（缺省头条档 {HEADLINE_SPLIT}；空串 = 三档合计）",
-    )
-    ap.add_argument(
-        "--judge-report", default="",
-        help="judge 逐行读数（JSON/JSONL，行须带 golden_id + dimension）——"
-             "T-2 / T-3 今天缺它就测不成",
-    )
-    ap.add_argument(
-        "--quote-marker", action="append", default=[],
-        help="T-3 判「引用了观察原文」的字符串（可重复）；不给则 T-3 测不成",
-    )
-    ap.add_argument("--json-out", default="", help="报告另存 JSON（默认已随 v{N}/triggers.json 落盘）")
-    args = ap.parse_args(argv)
-
-    try:
-        snapshot = (
-            load_snapshot(args.snapshot) if args.snapshot else load_snapshot_for(args.out, args.version)
-        )
-        pairs = load_judge_pairs(args.judge_report) if args.judge_report else None
-        report = evaluate(
-            snapshot,
-            judge_pairs=pairs,
-            quote_markers=tuple(args.quote_marker),
-            split=args.split or None,
-        )
-    except (TriggerError, OSError, ValueError, json.JSONDecodeError) as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        print("退出码 2（读数没跑起来）：这不是「驳回」，是判据没跑", file=sys.stderr)
-        return 2
-
-    path = report_path(args.out, args.version)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
-    print(render(report))
-    print(f"\n→ {path}")
-    if args.json_out:
-        pathlib.Path(args.json_out).write_text(
-            json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"
-        )
-
-    unmeasurable = [s["id"] for s in report["signals"] if not s["measurable"]]
-    if unmeasurable:
-        print(f"⚠ 测不成：{' / '.join(unmeasurable)}（报告里逐条写了缺什么）")
-    if not report["measurable"]:
-        print(
-            "错误：四条信号一条都没测到东西 —— 退 2（`0 条样本 ≠ 一切正常`）",
-            file=sys.stderr,
-        )
-        return 2
-    return 0
-
-
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
 
 
 __all__ = [
@@ -752,7 +667,6 @@ __all__ = [
     "evaluate",
     "load_judge_pairs",
     "load_snapshot_for",
-    "main",
     "report_path",
     "render",
     "spec_of",

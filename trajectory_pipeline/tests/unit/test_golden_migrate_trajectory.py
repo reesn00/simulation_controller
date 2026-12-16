@@ -25,10 +25,9 @@
 
 from __future__ import annotations
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -53,28 +52,6 @@ def _read_jsonl(path: pathlib.Path) -> list[dict]:
     ]
 
 
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        rc = builder.main(argv)
-    return rc, out.getvalue(), err.getvalue()
-
-
-def _legacy_anno(gid: str, *, label: str = "unresolved", rnd: int = 1) -> dict:
-    """一条挂在**旧 per-unit id** 上的人核标注。"""
-    return {
-        "golden_id": gid,
-        "round": rnd,
-        "label": label,
-        "label_label": "感知层未给出结论（fail-closed）",
-        "note": "占位样本：无URL无evidence，不可人工验证",
-        "reviewed_by": "manual-review",
-        "reviewed_at": "2026-10-12T02:12:57+00:00",
-        "dimension_scores": None,
-        "interval_days": None,
-    }
-
-
 def _site_row(gid: str, *, label: str = "unresolved") -> dict:
     """一条**站点级**冻结行（形状与 v1–v16 的冻结档一致）。"""
     return {
@@ -96,107 +73,6 @@ def _golden_root(tmp_path: pathlib.Path) -> pathlib.Path:
 
 
 # ── 1. 迁移：两张表分开 ────────────────────────────────────────
-
-
-class Test迁移写自己的表:
-    def test_迁移不碰行键迁移表(self, tmp_path):
-        """⚠️ **核心回归测试**：两张表合成一张 ⇒ 冻结行被按合并语义换键
-        ⇒ 同一个 id 出现两次（实测：holdout 里 ``E001__57bbf995`` 出现 2 次，
-        且 ``E001__57bbf995__6a28d60d`` 同时落在 calibration 与 holdout 两档）。
-        """
-        g = _golden_root(tmp_path)
-        pipeline = tmp_path / "pipeline"
-        pipeline.mkdir()
-        alias = g / builder.ID_ALIAS_FILE
-        alias.write_text(
-            json.dumps(
-                {
-                    "schema_version": "1",
-                    "map": {"P001__2e0cec8b__10990df1__neg153": "P001__neg_blocked"},
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
-        before = alias.read_bytes()
-        _write_jsonl(
-            g / builder.ANNOTATIONS_FILE,
-            [_legacy_anno("E001__57bbf995__search"), _legacy_anno("E001__57bbf995__site-1")],
-        )
-        rc, out, err = _run([
-            "--golden-root", str(g), "--root", str(pipeline),
-            "migrate-trajectory", "--apply",
-        ])
-        assert rc == 0, out + err
-        # 行键迁移表**一个字都没动**
-        assert alias.read_bytes() == before
-        # 迁移表另存
-        assert (g / builder.ID_ALIAS_TRAJECTORY_FILE).exists()
-
-    def test_没有行键表时迁移也不创建它(self, tmp_path):
-        g = _golden_root(tmp_path)
-        pipeline = tmp_path / "pipeline"
-        pipeline.mkdir()
-        _write_jsonl(
-            g / builder.ANNOTATIONS_FILE,
-            [_legacy_anno("E001__57bbf995__search")],
-        )
-        rc, out, err = _run([
-            "--golden-root", str(g), "--root", str(pipeline),
-            "migrate-trajectory", "--apply",
-        ])
-        assert rc == 0, out + err
-        assert not (g / builder.ID_ALIAS_FILE).exists()
-
-    def test_迁移表是多对一的且逐轮去处分开记(self, tmp_path):
-        """⚠️ **同一个旧 id 可能有两个去处**（round=1 收成轨迹级、
-        round=2 落回站点级）⇒ 扁平表存不下 ⇒ ``map`` 记最小轮次，
-        其余轮次记在 ``rounds`` 里。
-        """
-        g = _golden_root(tmp_path)
-        pipeline = tmp_path / "pipeline"
-        pipeline.mkdir()
-        _write_jsonl(
-            g / builder.ANNOTATIONS_FILE,
-            [_legacy_anno("E001__57bbf995__search"), _legacy_anno("E001__57bbf995__site-1")],
-        )
-        rc, out, err = _run([
-            "--golden-root", str(g), "--root", str(pipeline),
-            "migrate-trajectory", "--apply",
-        ])
-        assert rc == 0, out + err
-        doc = json.loads(
-            (g / builder.ID_ALIAS_TRAJECTORY_FILE).read_text(encoding="utf-8")
-        )
-        # 多对一：两个旧 id → 同一条新 id
-        assert doc["map"]["E001__57bbf995__search"] == "E001__57bbf995"
-        assert doc["map"]["E001__57bbf995__site-1"] == "E001__57bbf995"
-        # 逐轮去处单列
-        assert doc["rounds"]["E001__57bbf995__search"] == {"1": "E001__57bbf995"}
-
-    def test_迁移后标注合成一条且人话不丢(self, tmp_path):
-        g = _golden_root(tmp_path)
-        pipeline = tmp_path / "pipeline"
-        pipeline.mkdir()
-        _write_jsonl(
-            g / builder.ANNOTATIONS_FILE,
-            [_legacy_anno("E001__57bbf995__search"), _legacy_anno("E001__57bbf995__site-1")],
-        )
-        rc, out, err = _run([
-            "--golden-root", str(g), "--root", str(pipeline),
-            "migrate-trajectory", "--apply",
-        ])
-        assert rc == 0, out + err
-        annos = _read_jsonl(g / builder.ANNOTATIONS_FILE)
-        assert len(annos) == 1
-        assert annos[0]["golden_id"] == "E001__57bbf995"
-        assert annos[0]["scope"] == "trajectory"
-        # 人话不许丢：两行的来龙去脉都记着
-        notes = annos[0]["merged_notes"]
-        assert {n["source_golden_id"] for n in notes} == {
-            "E001__57bbf995__search",
-            "E001__57bbf995__site-1",
-        }
 
 
 # ── 2. 冻结不按合并表换行键 ────────────────────────────────────
@@ -252,9 +128,7 @@ class Test冻结不按合并表换行键:
             ),
             encoding="utf-8",
         )
-        rc, out, err = _run([
-            "--golden-root", str(g), "freeze", "--version", "2", "--from-version", "1",
-        ])
+        rc, out, err = exercise(builder.run_freeze, golden_root=g, version=2, from_version=1)
         assert rc == 0, out + err
         calib = _read_jsonl(g / "v2" / "calibration.jsonl")
         hold = _read_jsonl(g / "v2" / "holdout.jsonl")
@@ -269,9 +143,7 @@ class Test冻结不按合并表换行键:
         """**测量层一个字都不改**（含 id）⇒ D-10 的分母与历史读数保持可比。"""
         g = _golden_root(tmp_path)
         _make_v1_with_legacy_rows(g)
-        rc, out, err = _run([
-            "--golden-root", str(g), "freeze", "--version", "2", "--from-version", "1",
-        ])
+        rc, out, err = exercise(builder.run_freeze, golden_root=g, version=2, from_version=1)
         assert rc == 0, out + err
         for name in ("calibration.jsonl", "holdout.jsonl"):
             assert (g / "v1" / name).read_bytes() == (g / "v2" / name).read_bytes()
@@ -322,9 +194,7 @@ class Test主键门禁:
             ),
             encoding="utf-8",
         )
-        rc, out, err = _run([
-            "--golden-root", str(g), "freeze", "--version", "2", "--from-version", "1",
-        ])
+        rc, out, err = exercise(builder.run_freeze, golden_root=g, version=2, from_version=1)
         assert rc != 0
         assert "同一个 golden_id 出现了多次" in out + err
         assert not (g / "v2").exists()

@@ -123,12 +123,12 @@ class TestClassifyNonSampleBranch:
         assert "outcome_branch" not in rec
         assert classify(rec) == "positive"
 
-    def test_负例分支不受影响仍negative(self) -> None:
-        # 分支守卫只在「全高分」路径生效；低分仍先判 negative
+    def test_播放未验证即使低分也隔离(self) -> None:
+        # 负样本必须有已验证结论。
         rec = _rec(scores=[_score("d2", 1), _score("d4", 5),
                            _score("d5", 5), _score("d6", 5)])
         rec["outcome_branch"] = "player_unverified"
-        assert classify(rec) == "negative"
+        assert classify(rec) == "quarantine"
 
 
 # ── classify:负例 ───────────────────────────────────────────────

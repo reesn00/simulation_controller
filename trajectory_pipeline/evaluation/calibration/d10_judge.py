@@ -47,16 +47,13 @@ D-10 的上岗线（``d10_min_agreement``）读的是**因子 A 的一致率**�
 封存面纪律
 ----------
 默认**只读调参池**（``HEADLINE_SPLIT``）。持有集（D-C5）与回归集（D-C8）
-是封存面：拿它们的因子 B 读数看，等于拿封存面调参。要看得显式
-``--show-sealed``，且**封存面的行不进任何判定**。
+是封存面。编排入口仅处理调参池。
 
-跑法（**必须在仓库根跑**）::
+预演命令::
 
-    python -m trajectory_pipeline.evaluation.calibration.d10_judge --version 18
-    # 或走 golden CLI：
-    python -m trajectory_pipeline.evaluation.golden.builder d10-judge --version 18
+    python -m trajectory_pipeline.orchestration.cli run -c d10_judge --dry-run
 
-输出（``output/pipeline/calibration/v{N}/``）::
+输出（``workspace/calibration/v{N}/``）::
 
     d10_judge.jsonl        一行一个站点：score / kind / state / factor / reasons
     d10_judge.report.json  计数与「未判定的原因」分布
@@ -64,7 +61,6 @@ D-10 的上岗线（``d10_min_agreement``）读的是**因子 A 的一致率**�
 
 from __future__ import annotations
 
-import argparse
 import collections
 import json
 import pathlib
@@ -419,87 +415,13 @@ def run(
     return 0
 
 
-def cmd_d10_judge(args: argparse.Namespace) -> int:
-    """``golden.builder d10-judge`` 的入口（惰性 import 由 builder 侧负责）。"""
-    return run(
-        version=int(getattr(args, "version", 0) or 0),
-        golden_root=getattr(args, "golden_root", GOLDEN_ROOT),
-        p2_root=getattr(args, "p2_root", None) or None,
-        out=getattr(args, "out", ""),
-        limit=int(getattr(args, "limit", 0) or 0),
-        sealed=bool(getattr(args, "show_sealed", False)),
-    )
-
-
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-
-def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
-        prog="python -m trajectory_pipeline.evaluation.calibration.d10_judge",
-        description=(
-            "D-10 因子 B（依据陈述）LLM 裁判：冻结档 × P1 现场 → 逐站点 1–5 档。"
-            "因子 A 的一致率与上岗线口径不动。"
-        ),
-    )
-    ap.add_argument(
-        "--version", type=int, default=0,
-        help="冻结版本号；不给 = versions.jsonl 里的最新一版",
-    )
-    ap.add_argument(
-        "--golden-root", default=str(GOLDEN_ROOT), help="黄金集根（默认 %(default)s）",
-    )
-    ap.add_argument(
-        "--p2-root", default=str(PIPELINE_ROOT),
-        help="P1 存档根（默认 %(default)s）——现场从这里反查",
-    )
-    ap.add_argument(
-        "--out", default="",
-        help=f"逐行读数路径（缺省 calibration/v{{N}}/{D10_JUDGE_FILE}）",
-    )
-    ap.add_argument("--limit", type=int, default=0, help="只跑前 N 行（调试用）")
-    ap.add_argument(
-        "--show-sealed", action="store_true",
-        help=(
-            "破封：把持有集（D-C5）/ 回归集（D-C8）也读出来。默认不读"
-            "（封存面读一眼就回不去）；开了也只作展示，不进任何判定"
-        ),
-    )
-    return ap
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-        sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    args = build_parser().parse_args(argv)
-    return run(
-        version=args.version,
-        golden_root=args.golden_root,
-        p2_root=args.p2_root,
-        out=args.out,
-        limit=args.limit,
-        sealed=args.show_sealed,
-    )
-
-
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
-
-
 __all__ = [
     "D10_JUDGE_FILE",
     "D10_JUDGE_REPORT",
     "D10JudgeError",
     "build_case",
-    "cmd_d10_judge",
     "default_out_path",
     "judge_rows",
-    "main",
     "observation_for_row",
     "run",
     "select_rows",

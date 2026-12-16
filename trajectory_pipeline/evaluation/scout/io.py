@@ -20,6 +20,7 @@ import pathlib
 from typing import Any, Iterable, Mapping
 
 from trajectory_pipeline.assembler.schema import Sample, split_archive
+from trajectory_pipeline.evaluation.scout.policy import quarantine_counter, quarantine_reason
 from trajectory_pipeline.evaluation.scorers.code_scorer import score_d2
 from trajectory_pipeline.evaluation.scorers.d4_scorer import score_d4
 from trajectory_pipeline.evaluation.scorers.d5_scorer import score_d5
@@ -206,6 +207,21 @@ def _units_of(sample: Sample) -> list[tuple[str, Any, Any, int | None]]:
     )]
 
 
+def expected_units(p2_root: pathlib.Path) -> set[tuple[str, str]]:
+    """Resolve the exact (run, scoring unit) identities before dispatching a batch."""
+    result = set()
+    for row in list_p2_samples(p2_root):
+        sample = _resolve_sample(row, p2_root)
+        if sample is None:
+            raise ValueError("Missing Scout source")
+        for uid, *_ in _units_of(sample):
+            key = (sample.sample_id, uid)
+            if key in result:
+                raise ValueError("Duplicate Scout unit")
+            result.add(key)
+    return result
+
+
 def _score_one(sample: Sample, *,
                llm_client: LLMClient | None = None,
                d2_circuit_reason: str | None = None) -> list[dict[str, Any]]:
@@ -371,6 +387,7 @@ def run_scout(
     mediabrowse_dir: pathlib.Path | None = None,
     llm_client: LLMClient | None = None,
     llm_failure_threshold: int | None = None,
+    include_reasons: bool = True,
 ) -> dict[str, int]:
     """跑 scout 全流程,落三件套 JSONL,返回 :class:`Counter`-able 统计。
 
@@ -393,8 +410,7 @@ def run_scout(
             "llm_circuit_open": int}``。前五个按**评分单元**（有站点明细时
         = 站点）计数——与 per-Run 之前「一个 unit 一条记录」的口径一致，
         且**相加 = 输入 P2 样本数**（见 :data:`UNIT_COUNTER_KEYS`）。
-        ``quarantine_data`` / ``quarantine_llm`` 是 **quarantine 的两栏**
-        （数据判不出 / LLM 没答），是另一个维度的读数，**不加进上面那个和**。
+        隔离分为数据缺判、裁判故障和分支隔离（quarantine_branch，无则省略），是另一个维度的读数，**不加进上面那个和**。
         ``llm_failure_total`` 数的是**真发过请求且失败**的次数——熔断打开后
         D-2 被跳过（压根没发请求），那些条只进 ``quarantine_llm`` 分栏，
         **不计入失败数**（那个数要回答的是「后端失败了几次」）。
@@ -489,6 +505,9 @@ def run_scout(
                 streak = 0
             # ⚠️ ``data`` / ``no_client`` **不动 streak**：它们没发过请求，
             # 证明不了后端好坏（拿它们清零会让坏后端被数据缺口掩护）。
+            if not include_reasons:
+                for score in scores:
+                    score["reasons"] = []
             status = _status_of(scores)
             cause = _unit_cause(scores)
             url = str(getattr(outcome, "url", "") or "")
@@ -529,8 +548,9 @@ def run_scout(
                 record["tags"] = []
                 buckets["quarantine"].append(record)
                 counters["quarantine"] += 1
-                counters["quarantine_llm" if cause == CAUSE_LLM
-                          else "quarantine_data"] += 1
+                reason = quarantine_reason(record)
+                record["quarantine_reason"] = reason
+                counters[quarantine_counter(reason)] += 1
                 continue
             if kind == "negative":
                 record["tags"] = list(tags_for(record))  # type: ignore[arg-type]
@@ -556,15 +576,45 @@ def run_scout(
     _write_batch_meta(
         out_dir,
         counters=counters,
+        quarantine_reasons=dict(collections.Counter(
+            r["quarantine_reason"] for r in buckets["quarantine"]
+        )),
         circuit_open=circuit_open,
-        circuit_reason=circuit_reason,
+        circuit_reason=circuit_reason if include_reasons else "",
         threshold=threshold,
         streak_max=streak_max,
         llm_failure_total=llm_failure_total,
-        last_error_code=last_error_code,
+        last_error_code=last_error_code if include_reasons else "",
     )
 
     return dict(counters)
+
+
+def _read_batch_meta(out_dir: pathlib.Path) -> dict[str, Any]:
+    """读批次元信息（:data:`BATCH_META_FILE`）；读不到就空 dict。"""
+    path = out_dir / BATCH_META_FILE
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+@dataclasses.dataclass(frozen=True)
+class CircuitFailure:
+    reason: str
+    longest_streak: int | None
+
+
+def circuit_failure(out_dir: pathlib.Path, stats: Mapping[str, Any]) -> CircuitFailure | None:
+    """Either the in-memory or persisted circuit state can invalidate the batch."""
+    meta = _read_batch_meta(out_dir)
+    if stats.get("llm_circuit_open") or meta.get("llm_circuit_open"):
+        return CircuitFailure(str(meta.get("circuit_reason") or "（原因未记录）"),
+                              meta.get("llm_failure_streak_max"))
+    return None
 
 
 def _write_batch_meta(
@@ -577,6 +627,7 @@ def _write_batch_meta(
     streak_max: int,
     llm_failure_total: int,
     last_error_code: str,
+    quarantine_reasons: Mapping[str, int] | None = None,
 ) -> None:
     """写批次元信息（:data:`BATCH_META_FILE`）——「本批判分可不可信」。
 
@@ -597,6 +648,7 @@ def _write_batch_meta(
         "llm_failure_total": llm_failure_total,
         "last_error_code": last_error_code,
         "counters": dict(counters),
+        "quarantine_reasons": dict(quarantine_reasons or {}),
     }
     try:
         (out_dir / BATCH_META_FILE).write_text(
@@ -625,7 +677,9 @@ def _clean(obj: Any) -> Any:
 
 
 __all__ = [
+    "circuit_failure",
     "list_p2_samples",
+    "expected_units",
     "index_mediabrowse",
     "run_scout",
     "UNIT_COUNTER_KEYS",

@@ -35,11 +35,9 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import pathlib
-import sys
 from dataclasses import dataclass, field
 from typing import Any, Callable, Mapping, Sequence
 
@@ -48,15 +46,8 @@ from trajectory_pipeline.evaluation.calibration.snapshot import (
     HARD_DIM,
     VERDICT_AGREE,
     VERDICT_UNGRADED,
-    load_snapshot,
 )
-from trajectory_pipeline.evaluation.calibration.triggers import (
-    DEFAULT_CALIBRATION_ROOT,
-    JudgePair,
-    TriggerError,
-    load_judge_pairs,
-    load_snapshot_for,
-)
+from trajectory_pipeline.evaluation.calibration.triggers import JudgePair
 from trajectory_pipeline.evaluation.golden.alignment import equiv_class
 from trajectory_pipeline.evaluation.golden.splits import HEADLINE_SPLIT
 
@@ -200,7 +191,7 @@ STRATUM_IDS: tuple[str, ...] = tuple(s.id for s in STRATA)
 #: 某层「今天抽不出来」的机械原因。没判据可算 = 层总体 0。
 STRATUM_GAPS: Mapping[str, str] = {
     "S2": (
-        "judge 逐行理由不落盘：`evaluation.cli` 的行键是 sample_id，"
+        "judge 逐行理由不落盘：`evaluation.service` 的行键是 sample_id，"
         "与快照的 golden_id 配不上（要 `--judge-report`）；"
         "且「观察原文片段」要人给（`--quote-marker`）"
     ),
@@ -397,11 +388,6 @@ def render(summary: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-# ---------------------------------------------------------------------------
-# CLI
-# ---------------------------------------------------------------------------
-
-
 def sample_path(root: pathlib.Path | str, version: int) -> pathlib.Path:
     return pathlib.Path(root) / f"v{version}" / SAMPLE_FILE
 
@@ -417,82 +403,6 @@ def write_sample(root: pathlib.Path | str, version: int, rows: Sequence[Mapping[
     return path
 
 
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-        sys.stderr.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    ap = argparse.ArgumentParser(
-        prog="sampling",
-        description=(
-            "分层抽样 S0–S3（方案 16 C-19）：固定配额 + 固定种子，"
-            "产出人工判读清单；缺口如实报，不补"
-        ),
-    )
-    ap.add_argument("--version", type=int, required=True, help="冻结版本号（v7 → 7）")
-    ap.add_argument("--out", default=str(DEFAULT_CALIBRATION_ROOT), help="派生数据根（缺省同上）")
-    ap.add_argument("--snapshot", default="", help="快照路径（缺省 v{N}/snapshot.json）")
-    ap.add_argument(
-        "--split", default=HEADLINE_SPLIT,
-        help=f"抽哪一档（缺省头条档 {HEADLINE_SPLIT}；空串 = 三档合计）",
-    )
-    ap.add_argument("--quota", type=int, default=QUOTA_PER_STRATUM, help="每层配额（缺省 10）")
-    ap.add_argument("--seed", default=SAMPLING_SEED, help=f"抽样种子（缺省 {SAMPLING_SEED}）")
-    ap.add_argument("--judge-report", default="", help="judge 逐行读数（S-2 臂要用）")
-    ap.add_argument("--quote-marker", action="append", default=[], help="观察原文片段标记（可重复）")
-    ap.add_argument("--dry-run", action="store_true", help="只印读数不落盘")
-    args = ap.parse_args(argv)
-
-    if args.quota <= 0:
-        print("错误：--quota 必须 ≥ 1（配额 0 = 不抽，那不如不跑）", file=sys.stderr)
-        return 2
-
-    try:
-        snapshot = (
-            load_snapshot(args.snapshot)
-            if args.snapshot
-            else load_snapshot_for(args.out, args.version)
-        )
-        pairs = load_judge_pairs(args.judge_report) if args.judge_report else ()
-    except (TriggerError, SamplingError, OSError, ValueError, json.JSONDecodeError) as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        print("退出码 2（一条都抽不出来）：这不是「驳回」，是判据没跑", file=sys.stderr)
-        return 2
-
-    rows, summary = build_sample(
-        snapshot,
-        split=args.split or None,
-        quota=args.quota,
-        seed=args.seed,
-        judge_pairs=pairs,
-        quote_markers=tuple(args.quote_marker),
-    )
-    print(render(summary))
-    if not rows:
-        print(
-            "错误：一条都没抽到 —— 退 2（`0 条样本 ≠ 一切正常`："
-            "档位选错，或该档一条可判条目都没有）",
-            file=sys.stderr,
-        )
-        return 2
-    if args.dry_run:
-        print("\n(--dry-run：未落盘)")
-        return 0
-    path = write_sample(args.out, args.version, rows)
-    print(f"\n→ {path}")
-    if summary["short_by"]:
-        print(
-            f"⚠ 缺 {summary['short_by']} 条（{args.quota * len(STRATA)} 的配额没抽满）"
-            "—— 缺口原样报，不从别的层补：补齐会把 40 条看着齐了而实际同质"
-        )
-    return 0
-
-
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
-
-
 __all__ = [
     "QUOTA_PER_STRATUM",
     "S0_END_CLASSES",
@@ -504,7 +414,6 @@ __all__ = [
     "Stratum",
     "assign_strata",
     "build_sample",
-    "main",
     "render",
     "sample_path",
     "stratum_of",

@@ -23,10 +23,6 @@
         --out trajectory_pipeline/output/pipeline/plan_rerun_prod_m44.json \
         --batch-id rerun-prod-m44-2026-10-27
 
-    uv run python -m trajectory_pipeline.executor.cli run \
-        --plan trajectory_pipeline/output/pipeline/plan_rerun_prod_m44.json \
-        --executor-mode agent --driver camofox --perceptor llm
-
 ⚠️ **只读脚本**：它读存档、写字计划文件，**不联网、不开浏览器**。
 ⚠️ **fail-closed**：挑不出合法实例（缺片名 / 检索式 / 用户原话）的任务
 **不进计划**，但**要列进 ``skipped``**——静默丢掉等于「少跑了却看不出来」。

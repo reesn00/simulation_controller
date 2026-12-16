@@ -2,7 +2,7 @@
 
 旧写盘顺序是 ``mkdir(vN)`` → ``manifest.json`` → 三档 / trajectories →
 ``versions.jsonl``。中途失败会留下一个只有 manifest 的半截 ``vN/``，而
-``cmd_freeze`` 顶部的 ``vdir.exists()`` 会让**同版本号永久冻不了**——只能
+``run_freeze`` 顶部的 ``vdir.exists()`` 会让**同版本号永久冻不了**——只能
 人工删目录。修法：先写 ``.vN.staging-*``，全部写完再原子改名；索引写失败
 则把刚改名的目录撤掉。
 
@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+from trajectory_pipeline.tests.golden_services import exercise
 import io
 import json
 import pathlib
@@ -69,20 +70,10 @@ def _prepare_golden_root(tmp_path: pathlib.Path) -> pathlib.Path:
     return root
 
 
-def _freeze_argv(root: pathlib.Path) -> list[str]:
-    return ["--golden-root", str(root), "freeze", "--version", "7", "--force"]
-
-
-def _run(argv: list[str]) -> int:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        return builder.main(argv)
-
-
 def _freeze_must_fail(root: pathlib.Path) -> None:
     with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
         with pytest.raises(OSError, match="磁盘满"):
-            builder.main(_freeze_argv(root))
+            exercise(builder.run_freeze, golden_root=root, version=7, force=True)[0]
 
 
 def _assert_no_half_frozen(root: pathlib.Path) -> None:
@@ -91,7 +82,7 @@ def _assert_no_half_frozen(root: pathlib.Path) -> None:
 
 
 def _retry_must_succeed(root: pathlib.Path) -> None:
-    assert _run(_freeze_argv(root)) == 0
+    assert exercise(builder.run_freeze, golden_root=root, version=7, force=True)[0] == 0
     assert (root / "v7" / "manifest.json").exists()
     index = [
         json.loads(line)

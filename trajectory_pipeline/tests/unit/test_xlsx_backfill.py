@@ -32,23 +32,15 @@
 """
 from __future__ import annotations
 
-import json
-import pathlib
 
 import pytest
 
-ANNOTATIONS = (
-    pathlib.Path(__file__).resolve().parents[2]
-    / "evaluation" / "golden" / "data" / "annotations.jsonl"
-)
+
+from trajectory_pipeline.tests.historical_golden import historical_rows
 
 
-def _load_annotations() -> list[dict]:
-    return [
-        json.loads(l)
-        for l in ANNOTATIONS.read_text(encoding="utf-8").splitlines()
-        if l.strip()
-    ]
+def _load_annotations():
+    return historical_rows("annotations.jsonl")
 
 
 @pytest.fixture(scope="module")

@@ -16,10 +16,10 @@ freeze → refresh-scores），不是对单个函数的替身测试。
 
 from __future__ import annotations
 
+from trajectory_pipeline.tests.golden_services import exercise
 import io
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -28,16 +28,6 @@ from trajectory_pipeline.evaluation.scout import io as scout_io
 
 
 # ── 工具 ────────────────────────────────────────────────────────────
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        try:
-            rc = builder.main(argv)
-        except SystemExit as exc:  # pragma: no cover - argparse 只该在用法错时退
-            rc = int(exc.code or 0)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _dump(path: pathlib.Path, rows: list[dict]) -> None:
@@ -233,14 +223,7 @@ def test_from_scout到freeze到refresh_scores的整条链路(tmp_path, monkeypat
     assert (stats["positive"], stats["negative"]) == (2, 1)
 
     golden = tmp_path / "golden"
-    rc, out, err = _run(
-        [
-            "--golden-root", str(golden),
-            "from-scout",
-            "--scout-dir", str(scout_dir),
-            "--p2-root", str(p2_root),
-        ]
-    )
+    rc, out, err = exercise(builder.run_from_scout, golden_root=golden, scout_dir=scout_dir, p2_root=p2_root)
     assert rc == 0, err
 
     # 1. 去重：3 条 scout 记录 → 1 条轨迹级候选
@@ -272,7 +255,7 @@ def test_from_scout到freeze到refresh_scores的整条链路(tmp_path, monkeypat
         ],
     )
 
-    rc, out, err = _run(["--golden-root", str(golden), "freeze", "--version", "1"])
+    rc, out, err = exercise(builder.run_freeze, golden_root=golden, version=1)
     assert rc == 0, err
     v1 = golden / "v1"
     # 3. 冻结档站点行带分数（不是空 dict）
@@ -298,15 +281,7 @@ def test_from_scout到freeze到refresh_scores的整条链路(tmp_path, monkeypat
     # 4. 改 b 站的分数，继承式重冻 + 重挂评分
     row["site_outcomes"][1]["dimension_scores"]["d2"] = 4
     _dump(golden / builder.CANDIDATES_FILE, [row])
-    rc, out, err = _run(
-        [
-            "--golden-root", str(golden),
-            "freeze",
-            "--from-version", "1",
-            "--refresh-scores",
-            "--version", "2",
-        ]
-    )
+    rc, out, err = exercise(builder.run_freeze, golden_root=golden, from_version=1, refresh_scores=True, version=2)
     assert rc == 0, err
     v2 = golden / "v2"
     frozen2 = {
@@ -349,14 +324,7 @@ def test_scout分数None原样进候选_不转0(tmp_path):
     )
 
     golden = tmp_path / "golden"
-    rc, out, err = _run(
-        [
-            "--golden-root", str(golden),
-            "from-scout",
-            "--scout-dir", str(scout_dir),
-            "--p2-root", str(p2_root),
-        ]
-    )
+    rc, out, err = exercise(builder.run_from_scout, golden_root=golden, scout_dir=scout_dir, p2_root=p2_root)
     assert rc == 0, err
     sites = _read(golden / builder.CANDIDATES_FILE)[0]["site_outcomes"]
     assert sites[0]["dimension_scores"]["d5"] is None   # 不转 0
@@ -382,13 +350,7 @@ def test_孤儿门禁_人核标注挂不上就不写(tmp_path):
         ],
     )
     golden = tmp_path / "golden"
-    argv = [
-        "--golden-root", str(golden),
-        "from-scout",
-        "--scout-dir", str(scout_dir),
-        "--p2-root", str(p2_root),
-    ]
-    rc, _, err = _run(argv)
+    rc, _, err = exercise(builder.run_from_scout, golden_root=golden, scout_dir=scout_dir, p2_root=p2_root)
     assert rc == 0, err
     before = (golden / builder.CANDIDATES_FILE).read_text(encoding="utf-8")
     real_gid = _read(golden / builder.CANDIDATES_FILE)[0]["site_outcomes"][0][
@@ -402,7 +364,7 @@ def test_孤儿门禁_人核标注挂不上就不写(tmp_path):
         ],
     )
 
-    rc, _, err = _run(argv + ["--force"])
+    rc, _, err = exercise(builder.run_from_scout, golden_root=golden, scout_dir=scout_dir, p2_root=p2_root, force=True)
     assert rc == 2
     assert "人核标注挂不上" in err
     # **不写**：候选集一个字节都没动
@@ -443,9 +405,7 @@ def test_轨迹行顶层分数在冻结入口退2(tmp_path):
     _dump(golden / builder.CANDIDATES_FILE, [cand])
     _dump(golden / builder.ANNOTATIONS_FILE, [_ann(site["golden_id"])])
 
-    rc, _, err = _run(
-        ["--golden-root", str(golden), "freeze", "--version", "1", "--force"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=golden, version=1, force=True)
     assert rc == 2
     assert "顶层带 dimension_scores" in err
     assert not (golden / "v1").exists()

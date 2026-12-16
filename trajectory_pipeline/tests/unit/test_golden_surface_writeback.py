@@ -31,25 +31,14 @@
 8. **回归集不得改动（C-17）**：回归集里的行要改面 ⇒ 退 2。
 """
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 from trajectory_pipeline.evaluation.golden import builder
 
 
 # ── 工具 ────────────────────────────────────────────────────
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        try:
-            rc = builder.main(argv)
-        except SystemExit as exc:  # pragma: no cover
-            rc = int(exc.code or 0)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _dump(path: pathlib.Path, rows: list[dict]) -> None:
@@ -169,9 +158,7 @@ def _with_surface(root: pathlib.Path, gid: str, **over) -> None:
 def test_补面后冻结行带上观测面与时刻(tmp_path):
     root = _fixture(tmp_path)
     _with_surface(root, "g1")
-    rc, out, _ = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"]
-    )
+    rc, out, _ = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     assert rc == 0
     rows = {r["golden_id"]: r for r in _read(root / "v8" / "calibration.jsonl")}
     assert rows["g1"]["golden"]["access_surface"] == "human-browser"
@@ -185,7 +172,7 @@ def test_补面后冻结行带上观测面与时刻(tmp_path):
 def test_只换面与时刻_其余一字不动(tmp_path):
     root = _fixture(tmp_path)
     _with_surface(root, "g1")
-    _run(["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"])
+    exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     old = {r["golden_id"]: r for r in _read(root / "v7" / "calibration.jsonl")}["g1"]
     new = {r["golden_id"]: r for r in _read(root / "v8" / "calibration.jsonl")}["g1"]
     assert new["golden"]["label"] == old["golden"]["label"]
@@ -202,7 +189,7 @@ def test_只换面与时刻_其余一字不动(tmp_path):
 def test_观测面变了不等于金标变了_仍与前版可比(tmp_path):
     root = _fixture(tmp_path)
     _with_surface(root, "g1")
-    _run(["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"])
+    exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     manifest = json.loads((root / "v8" / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["surface_refresh"]["enabled"] is True
     assert manifest["surface_refresh"]["baseline_reset"] is False
@@ -216,7 +203,7 @@ def test_观测面变了不等于金标变了_仍与前版可比(tmp_path):
 def test_没声明面时行内容逐字节不变_回归集指纹不变(tmp_path):
     root = _fixture(tmp_path)
     _with_surface(root, "g1")
-    _run(["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"])
+    exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     old_fp = json.loads(
         (root / "v7" / "manifest.json").read_text(encoding="utf-8")
     )["split"]["regression_fingerprint"]
@@ -232,7 +219,7 @@ def test_没声明面时行内容逐字节不变_回归集指纹不变(tmp_path)
 
 
 def test_refresh_surface必须配from_version():
-    rc, _, err = _run(["freeze", "--refresh-surface"])
+    rc, _, err = exercise(builder.run_freeze, refresh_surface=True, golden_root=builder.GOLDEN_ROOT)
     assert rc == 2
     assert "--from-version" in err
 
@@ -240,17 +227,7 @@ def test_refresh_surface必须配from_version():
 def test_refresh_surface与refresh_label互斥(tmp_path):
     root = _fixture(tmp_path)
     _with_surface(root, "g1")
-    rc, _, err = _run(
-        [
-            "--golden-root",
-            str(root),
-            "freeze",
-            "--from-version",
-            "7",
-            "--refresh-surface",
-            "--refresh-label",
-        ]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True, refresh_label=True)
     assert rc == 2
     assert "互斥" in err
     assert not (root / "v8").exists()
@@ -258,9 +235,7 @@ def test_refresh_surface与refresh_label互斥(tmp_path):
 
 def test_面没变时退2(tmp_path):
     root = _fixture(tmp_path)  # 标注全都没声明面 ⇒ 冻结行也没有面 ⇒ 无可重挂
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     assert rc == 2
     assert "没有需要重挂的观测面" in err
     assert not (root / "v8").exists()  # 没白耗一个版本号
@@ -275,9 +250,7 @@ def test_显式写unrecorded也当没声明(tmp_path):
             row["access_surface"] = "unrecorded"
             row["observed_at"] = "2026-10-29T14:03:00+08:00"
     _dump(root / builder.ANNOTATIONS_FILE, rows)
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     assert rc == 2  # 无可重挂 ⇒ 刷空退 2
     assert "没有需要重挂的观测面" in err
 
@@ -290,9 +263,7 @@ def test_声明了面却没时刻退2(tmp_path):
             row["access_surface"] = "human-browser"
             row["observed_at"] = ""
     _dump(root / builder.ANNOTATIONS_FILE, rows)
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     assert rc == 2
     assert "observed_at" in err
 
@@ -306,9 +277,7 @@ def test_label与冻结行不一致时退2(tmp_path):
             row["access_surface"] = "human-browser"
             row["observed_at"] = "2026-10-29T14:03:00+08:00"
     _dump(root / builder.ANNOTATIONS_FILE, rows)
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     assert rc == 2
     assert "--refresh-label" in err
     assert not (root / "v8").exists()
@@ -318,9 +287,7 @@ def test_回归集里的行要改面时退2(tmp_path):
     """C-17：回归集一经冻结，其**内容**不得改动。"""
     root = _fixture(tmp_path)
     _with_surface(root, "r1")
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     assert rc == 2
     assert "C-17" in err
     assert not (root / "v8").exists()
@@ -344,9 +311,7 @@ def test_只有部分行有标注也能刷_其余行原样带过(tmp_path):
             )
         ],
     )
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-surface"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_surface=True)
     assert rc == 0, err
     new_rows = {r["golden_id"]: r for r in _read(root / "v8" / "calibration.jsonl")}
     old_rows = {r["golden_id"]: r for r in _read(root / "v7" / "calibration.jsonl")}

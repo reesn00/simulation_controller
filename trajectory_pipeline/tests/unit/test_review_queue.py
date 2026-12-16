@@ -11,7 +11,6 @@ import json
 
 import pytest
 
-from trajectory_pipeline.executor.cli import _load_verdicts, _resolve_verdicts_path
 from trajectory_pipeline.executor.branches import BRANCH_LABELS
 from trajectory_pipeline.executor.archive import CredentialLeak
 from trajectory_pipeline.executor.review_queue import (
@@ -591,64 +590,6 @@ class Test同步访问成功:
         assert out["visits"][0]["success"] is False
 
 
-class Test载入裁定:
-    """``_load_verdicts``——**静默覆盖是这里存在的唯一理由**。
-
-    队列逐存档导出，同一站点在多份存档里各出现一次（实测 106 行只对应
-    21 个唯一 URL，爱奇艺那一个 URL 占 20 行）。而 ``dict[key]=…`` 是
-    后者覆盖前者：复核员的判断被下一行悄悄吃掉，回填照常成功、零报错。
-    """
-
-    @staticmethod
-    def _q(tmp_path, rows):
-        p = tmp_path / "q.jsonl"
-        p.write_text("\n".join(json.dumps(r, ensure_ascii=False)
-                               for r in rows) + "\n", encoding="utf-8")
-        return p
-
-    def test_同URL同裁定不算冲突(self, tmp_path):
-        p = self._q(tmp_path, [
-            {"url": "a.com", "verdict": "confirm_success", "reviewed_by": "张"},
-            {"url": "a.com", "verdict": "confirm_success", "reviewed_by": "张"},
-        ])
-        verdicts, conflicts = _load_verdicts(p)
-        assert conflicts == []
-        assert verdicts["a.com"]["verdict"] == "confirm_success"
-
-    def test_同URL不同裁定当场报冲突(self, tmp_path):
-        """实测事故：第 2 行裁 ``confirm_success``，第 6/16/40/80 行是
-        ``need_browser``——预演显示 confirm_success 落 0 条，无任何报错。"""
-        p = self._q(tmp_path, [
-            {"url": "a.com", "verdict": "confirm_success", "reviewed_by": "张"},
-            {"url": "a.com", "verdict": "need_browser", "reviewed_by": "auto:x"},
-        ])
-        _verdicts, conflicts = _load_verdicts(p)
-        assert len(conflicts) == 1
-        assert conflicts[0][0] == "a.com"
-        assert conflicts[0][1] == {"confirm_success", "need_browser"}
-
-    def test_空裁定不参与冲突判定(self, tmp_path):
-        p = self._q(tmp_path, [
-            {"url": "a.com", "verdict": "confirm_success"},
-            {"url": "a.com", "verdict": ""},
-        ])
-        _verdicts, conflicts = _load_verdicts(p)
-        assert conflicts == []
-
-    def test_未知裁定在这里就抛(self, tmp_path):
-        """不能等到 :func:`apply_verdicts` 抛——那是**逐存档**抛的，
-        抛之前已经有别的存档写完 ``.reviewed.json``，留下一半新一半旧。"""
-        p = self._q(tmp_path, [{"url": "a.com", "verdict": "not_play_site"}])
-        with pytest.raises(ReviewQueueError, match="未知裁定"):
-            _load_verdicts(p)
-
-    def test_按landed_url优先取键(self, tmp_path):
-        p = self._q(tmp_path, [{"url": "u", "landed_url": "L",
-                                "verdict": "skip"}])
-        verdicts, _ = _load_verdicts(p)
-        assert "L" in verdicts and "u" not in verdicts
-
-
 class TestIO:
     def test_写出可回读(self, tmp_path):
         arch = _archive([{"url": "a.com", "branch": "unresolved", "evidence": "e"}],
@@ -818,27 +759,6 @@ class TestVerdictsFile:
         fresh = json.loads(q.read_text(encoding="utf-8").splitlines()[0])
         assert "verdict" not in fresh
 
-    def test_load_verdicts_优先读裁定档(self, tmp_path):
-        """给队列路径、同目录有裁定档 ⇒ 读裁定档。
-
-        队列里的裁定是**上一轮**的残影（下一轮 ``--write`` 会覆盖它），
-        读它就是读一个随时会变的派生产物。
-        """
-        q = tmp_path / "review_queue.jsonl"
-        q.write_text(json.dumps({"url": "u", "verdict": "confirm_paywall"}) + "\n",
-                     encoding="utf-8")
-        write_verdicts(verdicts_path_for(q),
-                       [{"url": "u", "verdict": "confirm_success"}])
-        verdicts, _ = _load_verdicts(_resolve_verdicts_path(q))
-        assert verdicts["u"]["verdict"] == "confirm_success"
-
-    def test_load_verdicts_无裁定档时兼容旧队列(self, tmp_path):
-        """兄弟文件不存在 ⇒ 按原样读队列（旧口径的裁定就填在里面，硬切会凭空消失）。"""
-        q = tmp_path / "review_queue.jsonl"
-        q.write_text(json.dumps({"url": "u", "verdict": "confirm_paywall"}) + "\n",
-                     encoding="utf-8")
-        verdicts, _ = _load_verdicts(_resolve_verdicts_path(q))
-        assert verdicts["u"]["verdict"] == "confirm_paywall"
 
     def test_旧队列里的裁定在重跑前被抢出来(self, tmp_path):
         """P0-4a 收口：**第一**次按新流程重跑 `review --write` 也不能擦掉旧裁定。

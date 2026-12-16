@@ -147,8 +147,12 @@ class SampleBatch:
     instances: tuple[TaskInstance, ...]
     report: SamplingReport
 
-    def to_json(self) -> dict[str, Any]:
+    def to_json(self, *, batch_id: str | None = None) -> dict[str, Any]:
+        """Legacy callers may omit the identity. Explicit identities must be nonempty."""
+        if batch_id is not None and (not isinstance(batch_id, str) or not batch_id.strip()):
+            raise ValueError("batch_id 必须是非空字符串")
         return {
+            **({"batch_id": batch_id.strip()} if batch_id is not None else {}),
             "report": self.report.to_json(),
             "instances": [i.to_json() for i in self.instances],
         }

@@ -296,32 +296,6 @@ def test_出表只出指定的那几维():
         assert set(cell["anchors"]) == {"5", "4", "3", "2", "1"}
 
 
-def test_CLI_worksheet_带dimensions_出的是那两维(tmp_path):
-    paths = _fixture(tmp_path)
-    rc, out = _main(
-        [
-            "worksheet", "--version", "7", "--golden-root", paths["golden"],
-            "--out", paths["out"], "--dimensions", "d3,d9",
-        ]
-    )
-    assert rc == 0
-    sheet = pathlib.Path(paths["out"]) / "v7" / goldwork.GOLD_WORKSHEET_FILE
-    rows = [json.loads(x) for x in sheet.read_text(encoding="utf-8").splitlines() if x.strip()]
-    assert {r["dimension"] for r in rows} == {"d3", "d9"}
-    assert "本表维度：['d3', 'd9']" in out
-
-
-def test_CLI_worksheet_批次级维度退2(tmp_path):
-    paths = _fixture(tmp_path)
-    rc, _ = _main(
-        [
-            "worksheet", "--version", "7", "--golden-root", paths["golden"],
-            "--out", paths["out"], "--dimensions", "d7",
-        ]
-    )
-    assert rc == 2
-
-
 def test_计数按表里实际的维度分桶_不写死代码面那几维():
     """写死 ``GOLD_DIMS`` 的话，出 d3/d9 的表会印「D-2 待填 0 …」而**表里有 92 行**
     ⇒ 报表说「待填 0」、实际一条没填 ⇒ **报表骗人比没有读数更坏**。"""
@@ -332,21 +306,6 @@ def test_计数按表里实际的维度分桶_不写死代码面那几维():
     stats = goldwork.summarize(sheet)
     assert set(stats["per_dim"]) == {"d3", "d9"}
     assert stats["totals"]["to_fill"] == 2
-
-
-def test_CLI_worksheet_d3d9的计数印的是D3D9(tmp_path):
-    paths = _fixture(tmp_path)
-    rc, out = _main(
-        [
-            "worksheet", "--version", "7", "--golden-root", paths["golden"],
-            "--out", paths["out"], "--dimensions", "d3,d9",
-        ]
-    )
-    assert rc == 0
-    assert "D-3: 待填 1" in out
-    assert "D-9: 待填 1" in out
-    assert "D-2:" not in out
-    assert "合计：待填 2 / 已填 0 / 判不了 0" in out
 
 
 # ── 7. 只读 ─────────────────────────────────────────────────
@@ -368,80 +327,6 @@ def test_出表不碰annotations(tmp_path, monkeypatch):
 # ── CLI ─────────────────────────────────────────────────────
 
 
-def _main(argv):
-    import contextlib
-    import io
-
-    out = io.StringIO()
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-        rc = goldwork.main(argv)
-    return rc, out.getvalue()
-
-
-def _fixture(tmp_path) -> dict:
-    golden = tmp_path / "golden"
-    vdir = golden / "v7"
-    vdir.mkdir(parents=True)
-    rows = [_row("g1"), _row("g2", status="missing_sample")]
-    with (vdir / "calibration.jsonl").open("w", encoding="utf-8") as fh:
-        for row in rows:
-            fh.write(__import__("json").dumps(row, ensure_ascii=False) + "\n")
-        (golden / "annotations.jsonl").write_text(
-            '{"golden_id": "g1", "round": 1, "dimension_scores": null}\n', encoding="utf-8"
-        )
-    out = tmp_path / "calib"
-    out.mkdir()
-    return {"golden": str(golden), "out": str(out)}
-
-
-def test_CLI_worksheet产出表_并报无样本数(tmp_path):
-    paths = _fixture(tmp_path)
-    rc, out = _main(
-        ["worksheet", "--version", "7", "--golden-root", paths["golden"], "--out", paths["out"]]
-    )
-    assert rc == 0
-    sheet = pathlib.Path(paths["out"]) / "v7" / goldwork.GOLD_WORKSHEET_FILE
-    assert sheet.exists()
-    rows = [json.loads(x) for x in sheet.read_text(encoding="utf-8").splitlines() if x.strip()]
-    assert len(rows) == len(goldwork.GOLD_DIMS)
-    assert "无样本(不进表) 1" in out
-
-
-def test_CLI_worksheet已存在不覆盖(tmp_path):
-    paths = _fixture(tmp_path)
-    argv = ["worksheet", "--version", "7", "--golden-root", paths["golden"], "--out", paths["out"]]
-    _main(argv)
-    sheet = pathlib.Path(paths["out"]) / "v7" / goldwork.GOLD_WORKSHEET_FILE
-    sheet.write_text('{"人工":"填到一半"}\n', encoding="utf-8")
-    rc, err = _main(argv)
-    assert rc == 2
-    assert "填到一半" in sheet.read_text(encoding="utf-8")
-
-
-def test_CLI_worksheet空档退2(tmp_path):
-    paths = _fixture(tmp_path)
-    rc, _ = _main(
-        [
-            "worksheet", "--version", "7", "--golden-root", paths["golden"],
-            "--out", paths["out"], "--split", "holdout",
-        ]
-    )
-    assert rc == 2
-
-
-def test_CLI_status读表报进度(tmp_path):
-    paths = _fixture(tmp_path)
-    _main(
-        ["worksheet", "--version", "7", "--golden-root", paths["golden"], "--out", paths["out"]]
-    )
-    rc, out = _main(["status", "--version", "7", "--out", paths["out"]])
-    assert rc == 0
-    assert f"待填 {len(goldwork.GOLD_DIMS)}" in out
-
-
-def test_CLI_status表不存在退2(tmp_path):
-    rc, _ = _main(["status", "--version", "7", "--out", str(tmp_path)])
-    assert rc == 2
 
 
 # ── 7. 署名分桶（提交前最后一眼）──────────────────────────────
@@ -465,21 +350,3 @@ def test_没人署名的已判格归到未署名():
         [{"dimension": "d5", "state": "filled", "reviewed_by": "  "}]
     )
     assert stats["by_reviewer"] == {"(未署名)": 1}
-
-
-def test_CLI_status打印署名分桶(tmp_path):
-    path = tmp_path / "gold_worksheet.jsonl"
-    rows = [
-        {"dimension": "d5", "state": "filled", "reviewed_by": "甲"},
-        {"dimension": "d2", "state": "to_fill", "reviewed_by": ""},
-    ]
-    path.write_text(
-        "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n",
-        encoding="utf-8",
-    )
-    rc, out = _main(["status", "--version", "7", "--path", str(path)])
-    assert rc == 0
-    assert "署名（已判格）" in out
-    assert "甲: 1 格" in out
-    # 待填格不在署名里（没被看过的人不该出现在「谁判的」里）
-    assert "丙" not in out

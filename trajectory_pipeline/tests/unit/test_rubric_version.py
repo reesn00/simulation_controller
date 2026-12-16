@@ -16,10 +16,9 @@ C-01 的验收只有一句话：**每个冻结版本都能回答「这批数字�
        没有这两个字段，输出必须给空串并声明"未记录"，不许拿当前值顶上。
 """
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -170,18 +169,9 @@ def _prepare_golden_root(tmp_path: pathlib.Path) -> pathlib.Path:
     return root
 
 
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        rc = builder.main(argv)
-    return rc, out.getvalue(), err.getvalue()
-
-
 def test_freeze_写入尺子三字段(tmp_path):
     root = _prepare_golden_root(tmp_path)
-    rc, _, _ = _run([
-        "--golden-root", str(root), "freeze", "--version", "7", "--force",
-    ])
+    rc, _, _ = exercise(builder.run_freeze, golden_root=root, version=7, force=True)
     assert rc == 0
 
     manifest = json.loads((root / "v7" / "manifest.json").read_text(encoding="utf-8"))
@@ -229,10 +219,7 @@ def _setup_vdir(tmp_path: pathlib.Path, *, with_ruler: bool) -> pathlib.Path:
 def test_agreement_输出含尺子字段(tmp_path):
     root = _setup_vdir(tmp_path, with_ruler=True)
     out_json = tmp_path / "agr.json"
-    rc, stdout, _ = _run([
-        "--golden-root", str(root), "agreement", "--version", "6",
-        "--json-out", str(out_json),
-    ])
+    rc, stdout, _ = exercise(builder.run_agreement, golden_root=root, version=6, json_out=out_json)
     assert rc == 0
     data = json.loads(out_json.read_text(encoding="utf-8"))
     assert data["rubric_version"] == rubric_version.RUBRIC_VERSION
@@ -260,10 +247,7 @@ def test_agreement_老冻结档不拿当前值顶替(tmp_path):
     """v6 及更早的 manifest 没有尺子字段 → 输出空串 + 明说「未记录」。"""
     root = _setup_vdir(tmp_path, with_ruler=False)
     out_json = tmp_path / "agr.json"
-    rc, stdout, _ = _run([
-        "--golden-root", str(root), "agreement", "--version", "6",
-        "--json-out", str(out_json),
-    ])
+    rc, stdout, _ = exercise(builder.run_agreement, golden_root=root, version=6, json_out=out_json)
     assert rc == 0
     data = json.loads(out_json.read_text(encoding="utf-8"))
     assert data["rubric_version"] == ""
@@ -279,7 +263,7 @@ def test_agreement_持有集旁置且旧口径同时输出(tmp_path):
     只给旧口径不换分母，封存纪律（D-C5）就还是纸面的。
     """
     root = _setup_vdir(tmp_path, with_ruler=True)
-    _, stdout, _ = _run(["--golden-root", str(root), "agreement", "--version", "6"])
+    _, stdout, _ = exercise(builder.run_agreement, golden_root=root, version=6)
     assert "头条，分母 = calibration 1 条" in stdout
     assert "旧口径，三档合计 2 条" in stdout
     assert "旁置（不进头条）：regression 0 条 · holdout 1 条" in stdout

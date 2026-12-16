@@ -15,7 +15,6 @@ import json
 
 import pytest
 
-from trajectory_pipeline.executor import cli
 from trajectory_pipeline.executor import pool_drop as pd
 
 
@@ -175,23 +174,3 @@ class Test凭据闸门:
                                 reason="正常理由", dry_run=False)
         assert out["dropped"] == 1
         assert (tmp_path / pd.DROPPED_LOG_NAME).exists()
-
-
-class Test命令行:
-    def test_不给判据就停(self, capsys):
-        rc = cli.main(["pool-drop", "--reason", "r"])
-        assert rc == 2
-        assert "判据" in capsys.readouterr().err
-
-    def test_不给理由就停(self, capsys):
-        rc = cli.main(["pool-drop", "--url", "a.com"])
-        assert rc == 2
-        assert "reason" in capsys.readouterr().err
-
-    def test_默认dry_run(self, tmp_path, capsys):
-        _write_pool(tmp_path, [_pool_row(url="https://a.com/1")])
-        rc = cli.main(["pool-drop", "--out", str(tmp_path),
-                       "--url", "a.com", "--reason", "r"])
-        assert rc == 0
-        assert "dry-run" in capsys.readouterr().out
-        assert len(_pool_lines(tmp_path)) == 1

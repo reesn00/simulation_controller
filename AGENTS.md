@@ -54,25 +54,26 @@
 
 ## 命令与验证
 
-- 参数定义以 `trajectory_pipeline/executor/cli.py` 的 argparse 为准；业务必填校验和退出码以实现为准。使用前先运行 `python -m trajectory_pipeline.executor.cli --help` 或对应子命令的 `--help`。
-- 手工 `run` 路径必须提供 `--title`，不得用 `--task-id` 代替。计划路径使用 `--plan`，与 `--title` 互斥。
-- `OBSCURA_EXE`、`TRAJECTORY_LLM_*` 等必要配置缺失即报错，不静默猜测或降级。
-- 每次真实运行后，逐条打开存档核对 evidence；`cli check-archives` 只做机械检查，不能判断结论是否正确。
+- 产品入口统一为 `trajectory_pipeline.orchestration.cli`。使用前运行 `python -m trajectory_pipeline.orchestration.cli --help` 或对应子命令的 `--help`。流程结构看 `orchestration/config.py`，阶段参数看 `orchestration/registry.py` 引用的模型，依赖和门禁看 `orchestration/planner.py`。
+- 运行前校验 YAML。新批次使用独立的 `run.batch_id`，恢复时保留原批次身份和配置。采集使用计划和阶段产物引用，禁止用任务编号代替片名。
+- 所选阶段的必要配置缺失即报错，不静默猜测或降级。治理操作按预演结果授权。
+- 每次真实运行后逐条打开存档核对 evidence。`guardrail_flow.archives_gate` 只做机械检查。流程暂停核验时，由人逐档裁定后才能续跑。
 - 不在本文件维护命令副本、环境变量全表或故障清单，避免与实现漂移。
 
 ## 文档入口
 
-本仓库**只有三份现行文档**，其余一律归档：
+本仓库**只有四份现行文档**，其余一律归档：
 
 | 文档 | 用途 |
 |---|---|
 | **本文件** `AGENTS.md` | 开发规则、流程纪律、安全红线 |
 | [01-架构总览](trajectory_pipeline/docs/01-架构总览.md) | 模块地图、依赖方向、控制流、判断点、分支、persona 与 v1 目录职责 |
+| [02-插件化编排层方案](trajectory_pipeline/docs/02-插件化编排层方案.md) | 流程配置、阶段契约、人工核验、授权与恢复 |
 | [在线视频场景 rubric](trajectory_pipeline/evaluation/scorers/在线视频场景rubric.md) | 唯一判分标准本体（与评分代码同处 `evaluation/scorers/`） |
 
 **事实以代码为准，不以文档为准**：数据契约看 `trajectory_pipeline/assembler/schema.py` 与
 `trajectory_pipeline/tests/contract/`；工具声明看 `trajectory_pipeline/toolcatalog/`；
-命令参数看 `python -m trajectory_pipeline.executor.cli --help`。
+命令参数看 `python -m trajectory_pipeline.orchestration.cli --help`。
 
 历史文档在 [`archive/docs/`](archive/docs/)——**只读归档，AI 智能体禁止引用其内容**。
 需要 git 历史里的更早版本：`git show <commit>:<path>`。

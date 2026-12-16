@@ -334,7 +334,7 @@ def aggregate_to_trajectory(
     else:
         undetermined_cause = CAUSE_SCORED
 
-    return TrajectoryRecord(
+    result = TrajectoryRecord(
         trajectory_id=f"{task_id}__{run_id}",
         task_id=task_id,
         run_id=run_id,
@@ -348,9 +348,14 @@ def aggregate_to_trajectory(
     )
 
 
+    # Only use reasons recorded at write time. Never relabel legacy records.
+    reasons = Counter(u["quarantine_reason"] for u in units if u.get("quarantine_reason"))
+    if reasons:
+        result["quarantine_reasons"] = dict(reasons)
+    return result
+
+
 # ── 纯函数:分组 ────────────────────────────────────────────────
-
-
 def group_units_by_trajectory(
     records: Iterable[ScoutRecord],
 ) -> dict[str, list[ScoutRecord]]:

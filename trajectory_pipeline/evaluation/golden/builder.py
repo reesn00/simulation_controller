@@ -1,53 +1,11 @@
-﻿"""黄金集构建 / 标注 / 冻结 / 一致性测量的入口脚本（模块 6 · evaluation.golden.builder）。
-
-设计来源：``docs/设计方案/00-总体方案.md`` §5.2（黄金集规格与一致性测量 D9）、
-§5.3（代码层一致率 D10 = 口径 C）、§4（数据契约）、``docs/05-现状与验收.md``
-的「未建的模块」节、``docs/设计方案/02-rubric与代码对齐.md`` §2.9。
-
-为什么是独立 ``python -m`` 入口：
---------------------------------
-与 ``evaluation/cli.py`` 同理由：黄金集是模块 6 的落点，executor 不应依赖验收方；
-且构建 / 标注 / 冻结 / 测量这组操作有自己的一批子命令，不塞进 scorer CLI。
-
-一次完整构建（三步）：:
-
-    python -m trajectory_pipeline.evaluation.golden.builder candidates
-    python -m trajectory_pipeline.evaluation.golden.builder annotate --input labels.jsonl
-    python -m trajectory_pipeline.evaluation.golden.builder freeze --version 1
-
-按需测量::
-
-    python -m trajectory_pipeline.evaluation.golden.builder consistency   # D9 test-retest
-    python -m trajectory_pipeline.evaluation.golden.builder agreement --version 1   # D10
-
-产出目录（黄金集与训练集 ``samples/`` / ``views/`` 不同命名空间，D8）::
-
-    evaluation/golden/data/    # 黄金集独立于 output/（D8 修订：纳入版本控制）
-      candidates.jsonl      # 候选样本（负样本池 + P1 outcomes + P2 样例，不虚构）
-      annotations.jsonl     # 人工标注（round 1 = 初测，round 2 = retest，供 D9）
-      v<N>/                 # 冻结版本：manifest.json + calibration.jsonl + holdout.jsonl
-      versions.jsonl        # 冻结版本索引
-
-黄金集纪律（不虚构）：
----------------------
-候选只来自真实原料：负样本池 ``output/pipeline/negative.jsonl``、P1 存档
-``output/pipeline/<task_id>__<run_id>.json`` 的 ``outcomes``、P2 样例
-``output/pipeline/samples/*.json``。脚本**不制造**样本；条数不足 100–200
-时如实报告缺口，等人把真实素材跑出来再补，不做任何编造。
-
-D9 三条边界（对外汇报必须写明，见总体方案 §5.2）：
-  1. 这是 test-retest 自相关，不是评分者间一致性；
-  2. 间隔 T 必须固定并记录（建议 14 天）；
-  3. 单人的系统性偏差（整体偏严/偏松）测不出，只能测出稳不稳。
-"""
+﻿"""黄金集构建、标注、冻结与一致性服务。编排层通过 BuildOptions 调用。"""
 
 from __future__ import annotations
 
-import argparse
+from dataclasses import dataclass
 import collections
 import hashlib
 import json
-import math
 import pathlib
 import random
 import re
@@ -79,13 +37,11 @@ from trajectory_pipeline.evaluation.scorers import thresholds
 from trajectory_pipeline.evaluation.golden.splits import (
     HEADLINE_SPLIT,
     REGRESSION_SEED,
-    REGRESSION_SIZE,
     SPLIT_CALIBRATION,
     SPLIT_FILES,
     SPLIT_HOLDOUT,
     SPLIT_REGRESSION,
     SPLITS,
-    split_of_file,
 )
 
 #: 三态判定与金标署名分类——**判定层与分类层各只有一份**（owner
@@ -664,7 +620,7 @@ def _compute_soft_dim_agreement(
       - **gold 侧** = ``golden.dimension_scores``（黄金集人工 1-5 分档）；
       - **pred 侧** = 行级 ``dimension_scores``（overlay-scout 写回的
         d2/d4/d5/d6 scorer 输出——judge 上岗前的占位 pred，与 LLM score
-        **不是同一物**，由 ``cmd_overlay_scout`` 落盘后保证）。
+        **不是同一物**，由 ``run_overlay_scout`` 落盘后保证）。
 
     维度名发现（``requested_dims`` 为空）：取 gold 侧出现过的 dim 与
     ``alignment.SOFT_DIM_NAMES`` 的交集；白名单外的 dim 静默抛弃，不参与计算。
@@ -733,21 +689,6 @@ def _compute_soft_dim_agreement(
 # --------------------------------------------------------------------------
 # 候选构建（candidates）
 # --------------------------------------------------------------------------
-
-
-def _persona_from_provenance(prov: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    if not prov:
-        return None
-    keys = (
-        "persona_id",
-        "genre",
-        "popularity",
-        "content_tier",
-        "task_type",
-        "dimension",
-    )
-    out = {k: prov.get(k) for k in keys if prov.get(k) not in (None, "")}
-    return out or None
 
 
 def _code_block(o: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -883,331 +824,6 @@ def _trajectory_row(
     }
 
 
-def _scan_archives(root: pathlib.Path) -> list[dict[str, Any]]:
-    """读取 P1 存档，生成**轨迹级**候选（一条 Run 一行 · 方案 23）。
-
-    只认 ``<task_id>__<run_id>.json`` 形态（run_id 为 8 位小写 hex）；
-    ``obscura_*`` / ``plan_*`` 等非 P1 形态一律跳过。
-
-    站点级明细收在 ``site_outcomes[]`` 里（:func:`_site_entries`），
-    轨迹级结论按裁定 ② 取末条（:func:`_trajectory_row`）。
-
-    ``access_surface``（方案 20 §R3）：候选行顶层的这一栏是**预测侧**的面
-    ——「这条结论是哪张采集面上得出来的」，从存档的 ``driver`` 折算
-    （:func:`access_surface.surface_of_driver`，认不出的驱动**抛**）。
-    它与 ``golden.access_surface``（**金标侧**：人是在哪张面上看到的）是两个
-    不同的面，跨面比较在 :func:`evaluation.calibration.snapshot.build_snapshot`
-    里做，不在这里判。
-    """
-    import re
-
-    out: list[dict[str, Any]] = []
-    pat = re.compile(r"^(?P<task>.+?)__(?P<run>[0-9a-f]{8})\.json$")
-    for p in sorted(root.glob("*.json")):
-        m = pat.match(p.name)
-        if not m:
-            continue
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            continue
-        persona = _persona_from_provenance(data.get("provenance"))
-        # 一条存档一个驱动 ⇒ 一个面。空 ``driver``（2026-10-22 之前的存档）
-        # ⇒ ``unrecorded``，**不按默认面补**（方案 20 §R2 fail-closed 第 1 条）。
-        surface = access_surface.surface_of_driver(data.get("driver"))
-        out.append(
-            _trajectory_row(
-                task_id=m.group("task"),
-                run_id=m.group("run"),
-                surface=surface,
-                persona=persona,
-                site_outcomes=_site_entries(
-                    data,
-                    task_id=m.group("task"),
-                    run_id=m.group("run"),
-                    surface=surface,
-                ),
-                archive=data,
-            )
-        )
-    return out
-
-
-
-def _scan_negative_pool(
-    root: pathlib.Path,
-    existing: Mapping[tuple[str, str, str], dict[str, Any]],
-    *,
-    skipped: list[dict[str, Any]] | None = None,
-) -> list[dict[str, Any]]:
-    """读取负样本池，补充 P1 outcomes 未覆盖的真实失败样本。
-
-    按 (task_id, run_id, url) 去重：P1 已有同键则跳过（P1 outcome 更完整）。
-
-    ⚠️ **池成员资格**（2026-11-03 · Q-A2 / 方案 20 O-a）：``blocked`` 属于
-    采集侧分支（``COLLECTION_SIDE_BRANCHES``），不是负样本池成员 ⇒ 扫描
-    侧同样要套 :func:`~trajectory_pipeline.executor.negative_rules.is_pool_member_branch`。
-    判据走单一真源，不在这里复制词表；被剔的行进 ``skipped``（调用方
-    打印），不静默消失。
-
-    ⚠️ **返回的是站点级明细**（方案 23），不是候选行——它挂进所属轨迹的
-    ``site_outcomes[]``，与 P1 outcome 出来的明细平级。裁定 ③：站点级的
-    负样本**留在池里**，但只作为轨迹内部的明细；训练侧消费的是任务级标签。
-
-    ``access_surface`` 从池行的 ``driver`` 折算（方案 20 §R3）。池行是
-    **2026-10-26 之后才开始带 ``driver``** 的 ⇒ 老行一律 ``unrecorded``；
-    历史池行**不回填**（并池是写入时的动作）。
-
-    id 口径（v14 起）：``{task}__{run}__{url_hash}__neg_{分支}``
-    --------------------------------------------------
-    **旧口径是 ``__neg{i:02d}``，``i`` = 池文件里的行号** ⇒ 池一增删，
-    后面所有行的 id 一起前移/后移 ⇒ **人核标签（按 ``golden_id`` 挂的）
-    静默掉线**（M-42；避坑指南 §8.32）。实测那次就掉了 **6/6 全线**，
-    而报表上**看不出任何异常**——只是「D10 分母少了几条」。
-
-    新口径用**分支**做后缀：分支在同 ``(task, run, url)`` 内唯一
-    （池的去重键就是 ``(task_id, url, branch)``）⇒ id **只依赖身份**，
-    池增删不动它 ⇒ 下一次重建候选集不会再炸。
-
-    ⚠️ 分支缺失 ⇒ **直接抛**（fail-closed）：没有分支就没有身份，
-    猜一个后缀 = 把这条挂到别人身上。
-    """
-    neg_path = root / "negative.jsonl"
-    rows = _load_jsonl(neg_path)
-    from trajectory_pipeline.executor.negative_rules import is_pool_member_branch
-
-    out: list[dict[str, Any]] = []
-    for r in rows:
-        key = (
-            str(r.get("task_id", "")),
-            str(r.get("run_id", "")),
-            str(r.get("url", "")),
-        )
-        if key in existing:
-            continue
-        branch = str(r.get("branch") or "")
-        if not branch:
-            raise GoldenError(
-                f"池行 {key} 没有 branch ⇒ id 无从算起（fail-closed，不猜后缀）"
-            )
-        if not _BRANCH_IN_ID.match(branch):
-            raise GoldenError(
-                f"池行 {key} 的 branch={branch!r} 不是合法 id 后缀"
-                f"（只允许小写字母/数字/下划线）⇒ 换 id 口径，别让脏字符进键"
-            )
-        # 非池成员（blocked 等采集侧/非样本分支）不进候选集（Q-A2）。
-        if not is_pool_member_branch(branch):
-            if skipped is not None:
-                skipped.append({
-                    "task_id": key[0],
-                    "run_id": key[1],
-                    "url": key[2],
-                    "branch": branch,
-                })
-            continue
-        out.append(
-            {
-                "golden_id": f"{key[0]}__{key[1]}__{_url_hash(key[2])}__neg_{branch}",
-                "source_kind": "negative_pool",
-                "trajectory_id": rows_mod.trajectory_id(key[0], key[1]),
-                "task_id": key[0],
-                "run_id": key[1],
-                "url": key[2],
-                "site_url": key[2],
-                "play_page_url": "",
-                "access_surface": access_surface.surface_of_driver(
-                    r.get("driver")
-                ),
-                "code": {
-                    "branch": r.get("branch"),
-                    "branch_label": r.get("branch_label") or "",
-                    "question": r.get("question") or "",
-                    "evidence": r.get("evidence") or "",
-                    "source": r.get("source") or "",
-                    "fallback_used": bool(r.get("fallback_used")),
-                    "reached_play_page": bool(r.get("reached_play_page")),
-                },
-                "outcome_index": -1,
-                "golden": None,
-                "split": "",
-            }
-        )
-    return out
-
-
-
-def _scan_p2_samples(root: pathlib.Path) -> list[dict[str, Any]]:
-    """P2 样例作为「真实首轮轨迹」锚点（总体方案 §5.2 锚点来源①）。
-
-    per-Run 之后 **P2 样例本身就是一条轨迹**（``sample_id`` =
-    ``{task}__{run}``）⇒ 它不再是「另一种行」，而是**同一条轨迹的另一半**
-    （带评分、不带站点结论的那一半）。
-
-    ⇒ 这里返回的是**轨迹级补充件**（按轨迹 id 归并进候选行），不再自成一行。
-
-    ⚠️ **M-23：不能按 ``sample_id`` 跳过已有轨迹**。per-Run 之后
-    ``sample_id == 轨迹 id``，而只要这个 Run 有 P1 存档，候选集里就已经
-    有同 id 的轨迹行 ⇒ 老写法 `if sample_id in existing: continue` 会把
-    **有存档的 Run 的 P2 补充件全部扔掉**（评分 / 源存档 / persona 悄悄
-    缺失，候选集上看不出来）。补充件的用途就是挂到已有轨迹行上，跳过
-    等于让它永远挂不上。
-
-    同一轨迹可能有多份样例（老 per-unit 形态 + 新 per-Run 形态）：
-    per-Run 样例（``sample_id == 轨迹 id``）是权威件，**不许被后到的
-    per-unit 样例覆盖**；其余按排序后到者为准（与老行为一致）。
-
-    ⚠️ **老数据里的 per-unit sample_id**（``{task}__{run}__{unit}``）照样能
-    读：``task_id`` / ``run_id`` 从 sample_id 前两段取，轨迹 id 也就取前两段
-    ⇒ per-unit 的多个样例**归并到同一条轨迹**（这正是 per-Run 要的效果）。
-    """
-    by_tid: dict[str, dict[str, Any]] = {}
-    for p in sorted((root / "samples").glob("*.json")):
-        try:
-            data = json.loads(p.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            continue
-        sample_id = str(data.get("sample_id") or p.stem)
-        prov = (data.get("six") or {}).get("provenance")
-        source_archive = str(data.get("source_archive") or "")
-        parts = sample_id.split("__")
-        task_id = str(data.get("task_id") or (parts[0] if parts else ""))
-        run_id = str(data.get("run_id") or (parts[1] if len(parts) >= 2 else ""))
-        if not run_id and "__" in p.stem:
-            stem_parts = p.stem.split("__")
-            if len(stem_parts) >= 2:
-                run_id = stem_parts[1]
-        if not task_id or not run_id:
-            continue
-        tid = rows_mod.trajectory_id(task_id, run_id)
-        prev = by_tid.get(tid)
-        if prev is not None and prev["sample_id"] == tid and sample_id != tid:
-            # per-Run 权威件已在；后到的 per-unit 件不覆盖它
-            continue
-        by_tid[tid] = {
-            "trajectory_id": tid,
-            "task_id": task_id,
-            "run_id": run_id,
-            "sample_id": sample_id,
-            "source_archive": source_archive,
-            "persona": _persona_from_provenance(prov),
-        }
-    return list(by_tid.values())
-
-
-
-def cmd_candidates(args: argparse.Namespace) -> int:
-    print("WARNING: 'candidates' 是 deprecated 入口,推荐 'from-scout'(走 rubric 评分门禁)。该入口在 v05 可能被移除。", file=sys.stderr)
-    root = pathlib.Path(args.root)
-    golden_root = pathlib.Path(args.golden_root)
-    if not (root / "negative.jsonl").exists() and not golden_root.exists():
-        print(
-            f"警告：{root} 下未找到负样本池，且 {golden_root} 不存在，候选大概率为空",
-            file=sys.stderr,
-        )
-
-    archives = _scan_archives(root)
-    traj_by_id: dict[str, dict[str, Any]] = {
-        str(a["golden_id"]): a for a in archives
-    }
-    # 负样本池：**站点级明细**（裁定 ③：站点级负样本留在池里，但只作
-    # 轨迹内部的明细）⇒ 挂进所属轨迹，不自成一行。
-    existing_keys: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for a in archives:
-        for s in a.get("site_outcomes") or ():
-            existing_keys[(a["task_id"], a["run_id"], s.get("url") or "")] = s
-    pool_skipped: list[dict[str, Any]] = []
-    negatives = _scan_negative_pool(root, existing_keys, skipped=pool_skipped)
-    if pool_skipped:
-        by_branch = collections.Counter(str(s["branch"]) for s in pool_skipped)
-        print(
-            f"负样本池跳过 {len(pool_skipped)} 行非池成员"
-            f"（{dict(sorted(by_branch.items()))}）——"
-            "采集侧/非样本分支不进候选集（方案 20 O-a）"
-        )
-    for neg in negatives:
-        tid = str(neg["trajectory_id"])
-        row = traj_by_id.get(tid)
-        if row is None:
-            row = _trajectory_row(
-                task_id=str(neg["task_id"]),
-                run_id=str(neg["run_id"]),
-                surface=str(neg["access_surface"]),
-                persona=None,
-                site_outcomes=[],
-                archive=None,
-            )
-            traj_by_id[tid] = row
-        row["site_outcomes"].append(neg)
-    # P2 样例：**轨迹级补充件**（评分 / 源存档 / persona）。
-    # ⚠️ 不传已有轨迹 id（M-23）：per-Run 后 sample_id == 轨迹 id，
-    # 按它跳过就会把有 P1 存档的 Run 的补充件全部扔掉。
-    p2 = _scan_p2_samples(root)
-    for extra in p2:
-        tid = str(extra["trajectory_id"])
-        row = traj_by_id.get(tid)
-        if row is None:
-            row = _trajectory_row(
-                task_id=str(extra["task_id"]),
-                run_id=str(extra["run_id"]),
-                surface=access_surface.SURFACE_UNRECORDED,
-                persona=extra.get("persona"),
-                site_outcomes=[],
-                archive=None,
-            )
-            traj_by_id[tid] = row
-        row["sample_id"] = extra["sample_id"]
-        row["source_archive"] = extra["source_archive"]
-        if row.get("persona") is None:
-            row["persona"] = extra.get("persona")
-
-    candidates = [traj_by_id[k] for k in sorted(traj_by_id)]
-    if not candidates:
-        print("没有生成任何候选", file=sys.stderr)
-        return 0
-
-    # 门禁：重建候选集**不许**让人核标签掉线（M-42 的老洞）。
-    #
-    # 掉线长这样：标注挂在 ``golden_id`` 上 ⇒ 候选集一重建，键对不上 ⇒
-    # 标注**静默**不参与冻结（D10 分母少几条，报表上看不出原因）。
-    # ⇒ 重建前先核一遍：每条标注的 id 要么在新候选集里，要么能按 id 迁移
-    # 映射表换到一条。两条都不行 ⇒ **拒绝重建**（不猜、不自动删标注）。
-    #
-    # ⚠️ 轨迹级化之后，**站点级 id 藏在 ``site_outcomes[]`` 里**（键本身
-    # 没变）⇒ 可挂的 id 集合 = 轨迹 id ∪ 全部站点 id。
-    ann_path = golden_root / ANNOTATIONS_FILE
-    if ann_path.exists():
-        alias = _load_alias_map(golden_root)
-        new_ids: set[str] = set()
-        for c in candidates:
-            new_ids.add(str(c.get("golden_id") or ""))
-            new_ids |= rows_mod.site_ids_of(c)
-        ann_ids = {
-            str(r.get("golden_id") or "") for r in _load_jsonl(ann_path)
-        }
-        orphan = sorted(
-            gid
-            for gid in ann_ids
-            if gid not in new_ids and _resolve_gid(gid, alias) not in new_ids
-        )
-        if orphan:
-            raise GoldenError(
-                f"重建候选集会让 {len(orphan)} 条人核标注挂不上（**不重建**）："
-                f"{' / '.join(orphan[:8])}{' …' if len(orphan) > 8 else ''}。"
-                "⇒ 先跑 `rekey`（把旧 id 换成新 id，并写 id_alias.json）；"
-                "若这些访问是真的从原料里没了 ⇒ 由人确认后手工删那些标注，"
-                "**机器不替人删人核数据**"
-            )
-
-    dst = golden_root / CANDIDATES_FILE
-    if args.dry_run:
-        _report_candidates(candidates)
-        return 0
-    _dump_jsonl(dst, candidates, force=args.force)
-    print(f"→ 已写 {dst}（{len(candidates)} 条轨迹级候选）")
-    _report_candidates(candidates)
-    return 0
-
-
 def _report_candidates(candidates: Sequence[Mapping[str, Any]]) -> None:
     total = len(candidates)
     by_kind = collections.Counter(c["source_kind"] for c in candidates)
@@ -1230,7 +846,6 @@ def _report_candidates(candidates: Sequence[Mapping[str, Any]]) -> None:
         )
     elif total > hi:
         print(f"⚠️ 已超过目标上限 {hi} 条；可考虑按失败模式分层抽样或拆批次。")
-
 
 
 # --------------------------------------------------------------------------
@@ -1345,7 +960,36 @@ def _require_surface_fields(gid: str, row: Mapping[str, Any]) -> tuple[str, str]
     return surface, observed_raw
 
 
-def cmd_annotate(args: argparse.Namespace) -> int:
+@dataclass(frozen=True)
+class BuildOptions:
+    """Typed inputs for golden dataset services."""
+    golden_root: pathlib.Path
+    p2_root: pathlib.Path | None = None
+    scout_dir: pathlib.Path | None = None
+    input: pathlib.Path | None = None
+    dimensions_only: bool = False
+    dry_run: bool = False
+    force: bool = False
+    no_llm: bool = True
+    version: int = 0
+    from_version: int = 0
+    seed: int = 42
+    regression: int = 0
+    regression_seed: int = REGRESSION_SEED
+    refresh_scores: bool = False
+    refresh_gold: bool = False
+    refresh_label: bool = False
+    refresh_code: bool = False
+    refresh_surface: bool = False
+    backfill_labeled_sites: bool = False
+    json_out: pathlib.Path | None = None
+    emit_disagreements: pathlib.Path | None = None
+    emit_url_conflicts: str = ""
+    dim_tolerance: int | None = None
+    soft_dim: tuple[str, ...] = ()
+    force_snapshot: bool = False
+
+def run_annotate(args: BuildOptions) -> int:
     """合并人工标注到 annotations.jsonl。
 
     输入 JSONL，每行::
@@ -1522,7 +1166,7 @@ def cmd_annotate(args: argparse.Namespace) -> int:
     return 0
 
 
-def _annotate_dimensions_only(args: argparse.Namespace, golden_root: pathlib.Path) -> int:
+def _annotate_dimensions_only(args: BuildOptions, golden_root: pathlib.Path) -> int:
     """``annotate --dimensions-only``：**只合并软维度分数**，标签一字不碰。
 
     输入接受两种形态（见 :func:`group_fills`）：工作表行
@@ -1599,559 +1243,6 @@ def _annotate_dimensions_only(args: argparse.Namespace, golden_root: pathlib.Pat
     print(
         "  下一步：`freeze --from-version <上一版> --refresh-gold`"
         " 把分数带进新版本——**金标变动 = 新基线**，与前版不可比"
-    )
-    return 0
-
-
-# --------------------------------------------------------------------------
-# 换键（rekey）：池行候选 id 的口径迁移
-# --------------------------------------------------------------------------
-#
-# 旧口径 ``__neg{i:02d}``（``i`` = 池文件行号）⇒ 池一增删，后面所有行的
-# id 一起漂 ⇒ **人核标签（按 ``golden_id`` 挂的）静默掉线**（M-42）。
-# 新口径 ``__neg_{分支}``（见 :func:`_scan_negative_pool`）⇒ id 只依赖身份。
-#
-# ⚠️ 换的是**人核数据的键** ⇒ 标签内容一个字不动，但要人签
-# （owner 2026-10-28：「改键 = 动人核数据 ⇒ 需人签，owner 此消息即为签」）。
-
-#: **旧口径**的池行 id 形态（行号后缀）。只有这种 id 会随池增删漂移 ⇒
-#: 换键只对这类行有意义（存档行按 url 哈希、P2 行按 sample_id，都稳定）。
-_OLD_POOL_ID = re.compile(r"__neg\d{2,}$")
-
-
-def cmd_rekey(args: argparse.Namespace) -> int:
-    """换键：把**旧 id**（行号口径）换成**新 id**（分支口径）。
-
-    动的是**人核数据的键**，**标签内容一个字不动**。
-
-    做三件事
-    --------
-    1. 算旧→新映射表，写 ``id_alias.json``（**迁移期双 id 并存**的桥）；
-    2. 按表把 ``annotations.jsonl`` 里的 ``golden_id`` 换掉；
-    3. 报告**换不了**的旧 id（那次访问已经不在原料里了）——**不自动删**。
-
-    ⚠️ **历史冻结档不动**（方案 11 §二：改 label 走新版本，不改历史）⇒
-    v3–v13 里的旧 id 仍在流通 ⇒ 这就是映射表存在的理由。
-
-    ⚠️ **默认 dry-run**；``--apply`` 才写盘。
-    """
-    golden_root = pathlib.Path(args.golden_root)
-    root = pathlib.Path(args.root)
-    cand_path = golden_root / CANDIDATES_FILE
-    ann_path = golden_root / ANNOTATIONS_FILE
-    if not cand_path.exists():
-        raise GoldenError(f"{cand_path} 不存在；先跑 candidates")
-    old_rows = _load_jsonl(cand_path)
-
-    # 新口径的候选集（重建一次：P1 存档 + 负样本池；P2 样例的 id 是
-    # sample_id，本来就稳定，不参与换键）。
-    archives = _scan_archives(root)
-    # 轨迹级化之后 ``_scan_archives`` 返回的是**轨迹行**（一个 Run 一行，
-    # 站点明细在 ``site_outcomes[]`` 里），而换键的去重键是
-    # **站点级的** ``(task_id, run_id, url)`` ⇒ 先展开成站点视图。
-    site_views = rows_mod.expand_site_rows(archives)
-    keys = {
-        (a["task_id"], a["run_id"], a["url"]): a for a in site_views
-    }
-    pool_skipped: list[dict[str, Any]] = []
-    negatives = _scan_negative_pool(root, keys, skipped=pool_skipped)
-    excluded_keys = {
-        (s["task_id"], s["run_id"], s["url"]): s["branch"]
-        for s in pool_skipped
-    }
-    by_access: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
-    for r in site_views + negatives:
-        by_access.setdefault(
-            (
-                str(r.get("task_id")),
-                str(r.get("run_id")),
-                str(r.get("url")),
-            ),
-            [],
-        ).append(r)
-
-    mapping: dict[str, str] = {}
-    dangling: list[str] = []
-    excluded: list[str] = []
-    ambiguous: list[str] = []
-    for r in old_rows:
-        old = str(r.get("golden_id") or "")
-        if not _OLD_POOL_ID.search(old):
-            continue  # 存档行 / P2 行：id 口径没变，不进映射表
-        key = (
-            str(r.get("task_id")),
-            str(r.get("run_id")),
-            str(r.get("url")),
-        )
-        hits = by_access.get(key, [])
-        if len(hits) > 1:
-            ambiguous.append(f"{old} → 同一次访问有 {len(hits)} 个候选")
-            continue
-        if not hits:
-            branch = excluded_keys.get(key)
-            if branch is not None:
-                excluded.append(
-                    f"{old} → 池行分支 {branch!r} 不是池成员，不进候选集"
-                )
-            else:
-                dangling.append(f"{old} → 这次访问已不在原料里")
-            continue
-        new = str(hits[0].get("golden_id") or "")
-        if new and new != old:
-            mapping[old] = new
-    if ambiguous:
-        raise GoldenError(
-            "换键遇到歧义（不猜）：\n  " + "\n  ".join(ambiguous)
-            + "\n⇒ 同一 id 解出多条候选 ⇒ 先人工核对池里的重复行，再跑 rekey"
-        )
-
-    alias = _load_alias_map(golden_root)
-    merged = dict(alias)
-    merged.update(mapping)
-
-    annos = _load_jsonl(ann_path) if ann_path.exists() else []
-    rekeyed: list[dict[str, Any]] = []
-    moved: list[tuple[str, str]] = []
-    seen_keys: dict[tuple[str, int], str] = {}
-    for r in annos:
-        old = str(r.get("golden_id") or "")
-        new = _resolve_gid(old, merged)
-        if new != old:
-            r = {**r, "golden_id": new}
-            moved.append((old, new))
-        k = (new, int(r.get("round", 1)))
-        if k in seen_keys and seen_keys[k] != old:
-            raise GoldenError(
-                f"换键后两条标注撞在同一键 {k}（{seen_keys[k]} / {old}）⇒ "
-                "不替人挑一条当真的"
-            )
-        seen_keys[k] = old
-        rekeyed.append(r)
-
-    print(f"旧口径 id（会漂的）：{sum(1 for r in old_rows if _OLD_POOL_ID.search(str(r.get('golden_id') or '')))} 条")
-    print(f"换键映射：{len(mapping)} 条（映射表原有 {len(alias)} 条）")
-    for old, new in list(mapping.items())[:20]:
-        print(f"  {old} → {new}")
-    if excluded:
-        print(
-            f"⚠️ 因非池成员而不换键的旧 id {len(excluded)} 条"
-            "（标注仍挂在旧 id 上；重建候选集会拒绝，需人工确认后处理）："
-        )
-        for e in excluded[:20]:
-            print(f"  {e}")
-    if dangling:
-        print(f"⚠️ 换不了的旧 id {len(dangling)} 条（**不自动删**，人工看）：")
-        for d in dangling[:20]:
-            print(f"  {d}")
-    print(f"标注换键：{len(moved)} 条（标签内容一个字没动）")
-    for old, new in moved:
-        print(f"  {old} → {new}")
-
-    if not args.apply:
-        print("[dry-run] 加 --apply 才写盘")
-        return 0
-
-    alias_doc = {
-        "schema_version": "1",
-        "created_at": _now_iso(),
-        "note": (
-            "池行候选 id 的口径迁移（旧：行号后缀 `__neg{i:02d}` → "
-            "新：分支后缀 `__neg_{分支}`）。旧 id → 新 id。"
-            "**历史冻结档不改写** ⇒ v3–v13 里的旧 id 仍在流通，"
-            "这张表就是两个口径之间的桥（迁移期双 id 并存）。"
-        ),
-        "map": dict(sorted(merged.items())),
-    }
-    alias_path = golden_root / ID_ALIAS_FILE
-    alias_path.write_text(
-        json.dumps(alias_doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
-    )
-    print(f"→ 已写 {alias_path}（{len(merged)} 条映射）")
-    if ann_path.exists():
-        ordered = sorted(
-            rekeyed,
-            key=lambda r: (str(r.get("golden_id") or ""), int(r.get("round", 1))),
-        )
-        _dump_jsonl(ann_path, ordered, force=True)
-        print(f"→ 已写 {ann_path}（{len(ordered)} 条标注，{len(moved)} 条换了键）")
-    print(
-        "下一步：`candidates --force` 重建候选集（新口径）→ "
-        "`freeze --from-version <上一版>` 冻结新版本（行会自动按映射表换键）"
-    )
-    return 0
-
-
-# --------------------------------------------------------------------------
-# 迁移到轨迹级（migrate-trajectory）
-# --------------------------------------------------------------------------
-#
-# 旧 P2 按「决策单元」切条 ⇒ 一个 Run 被拆成 ``__search`` / ``__site-1`` /
-# ``__site-2`` / … 好几条 sample，**每条一个 golden_id**。per-Run（方案 23）
-# 之后这些合成**一条**轨迹，轨迹级 id 就是 ``{task}__{run}``（= P2 的
-# ``sample_id``）⇒ 挂在旧单元 id 上的人核标注**必须迁**，否则整批掉线
-# （而且**没有报错**——报表上只是少了几条）。
-#
-# 迁移走**另一张表**（``id_alias_trajectory.json``）这座桥：
-# **标签内容一个字不动**，只改键。
-#
-# ⚠️⚠️ **为什么不写进 ``id_alias.json``**（2026-11-01 实测踩过）：
-# ``id_alias.json`` 是 **1:1** 的**行键**迁移表（代码拿它给冻结行换键），
-# 而本迁移是**多对一**的**合并**（几个旧 per-unit id 合成一条新 id）。
-# 合成一张 ⇒ 冻结行被按合并语义换键 ⇒ **同一个 id 出现两次**
-# （v17 实测：holdout 里 ``E001__57bbf995`` 出现 2 次，
-# 且 ``E001__57bbf995__6a28d60d`` 同时落在 calibration 与 holdout 两档）。
-# ⇒ **两张表语义不同、不能合**（判据见 :data:`ID_ALIAS_FILE`）。
-
-#: **旧的 per-unit 轨迹 id** 形态：``{task}__{run}__{search|site-N}``。
-#:
-#: ⚠️ 第三段是**决策单元名**（``search`` / ``site-N``），**不是** 8 位 url
-#: 哈希——两者都是「第三段」但含义不同。判据是**单元名的形状**而不是段数：
-#: 按段数判会把站点级键（``{task}__{run}__{hash}``）也误当成单元级键。
-_LEGACY_UNIT_ID = re.compile(
-    r"^(?P<task>.+?)__(?P<run>[0-9a-f]{8})__(?P<unit>search|site-\d+)$"
-)
-
-
-def _ts(s: Any) -> float:
-    """ISO 时刻 → 可比的时间戳。**解析不了 = 0.0**（当最旧处理）。
-
-    ⚠️ 时刻带时区偏移（``+00:00`` / ``+08:00`` 混着）⇒ **不能比字符串**：
-    字典序比出来的是「本地钟面」，不是时间线。
-    """
-    try:
-        return datetime.fromisoformat(str(s)).timestamp()
-    except (TypeError, ValueError):
-        return 0.0
-
-
-def _merge_dimension_scores(
-    rows: Sequence[Mapping[str, Any]],
-) -> dict[str, Any] | None:
-    """合并多行的软维度金标：**逐维取最新**。
-
-    「最新」= 在**带该维的行**里 ``dimension_reviewed_at``（没有就退回
-    ``reviewed_at``）最晚的那行。**逐维**而不是整块取最新：不同的维可能
-    是不同人不同时候填的，整块取会把已填的维覆盖成 ``null``。
-
-    没有一行带维度 ⇒ ``None``（这一笔账压根没发生过）。
-    """
-    best: dict[str, tuple[float, Any]] = {}
-    any_dict = False
-    for r in rows:
-        ds = r.get("dimension_scores")
-        if not isinstance(ds, Mapping) or not ds:
-            continue
-        any_dict = True
-        ts = _ts(r.get("dimension_reviewed_at") or r.get("reviewed_at"))
-        for dim, val in ds.items():
-            prev = best.get(dim)
-            if prev is None or ts >= prev[0]:
-                best[dim] = (ts, val)
-    if not any_dict:
-        return None
-    return {k: v[1] for k, v in best.items()}
-
-
-def _unit_site_golden_id(
-    *,
-    task_id: str,
-    run_id: str,
-    unit: str,
-    archive: Mapping[str, Any] | None,
-) -> tuple[str | None, str]:
-    """旧单元 id → **站点级 golden_id**（判决落到它说的那个站点上）。
-
-    单元 ``site-N`` ⇒ 轨迹里的**第 N 个访问** ⇒ 它的 outcome ⇒ url 键。
-
-    ⚠️ **访问点 → outcome 用逐档配对**（:func:`outcomerules.site_conclusions`），
-    **不是**拿 ``visit.url`` 直接哈希：visit 记的是**候选地址**（``http://``），
-    站点行的键是 **outcome.url**（``https://``，落地后）——两个哈希不同，
-    拿 visit.url 去哈希会**挂到一条不存在的行上**（人核标签掉线，且无报错）。
-    """
-    if archive is None:
-        return None, "没有对应的 P1 存档（配不出站点 ⇒ 不猜）"
-    m = re.match(r"^site-(\d+)$", unit)
-    if not m:
-        return None, f"单元 {unit!r} 不是站点单元（搜索段没有站点可挂）"
-    n = int(m.group(1))
-    concls = outcomerules.site_conclusions(archive)
-    if n < 1 or n > len(concls):
-        return None, f"第 {n} 个访问不存在（这条轨迹只有 {len(concls)} 个访问）"
-    concl = concls[n - 1]
-    if concl.outcome_index < 0:
-        return None, f"第 {n} 个访问没配到 outcome"
-    outcomes = list(archive.get("outcomes") or [])
-    url = str(outcomes[concl.outcome_index].get("url") or "")
-    if not url:
-        return None, f"第 {n} 个访问的 outcome 没有 url"
-    return (
-        f"{rows_mod.trajectory_id(task_id, run_id)}__{_url_hash(url)}",
-        f"第 {n} 个访问 → outcome #{concl.outcome_index}",
-    )
-
-
-def cmd_migrate_trajectory(args: argparse.Namespace) -> int:
-    """把挂在**旧 per-unit id** 上的人核标注迁到 per-Run 的 id 上。
-
-    为什么要有这一步
-    --------------
-    旧 P2 按「决策单元」切条 ⇒ 一个 Run 拆成 ``__search`` / ``__site-1`` / …
-    好几条 sample，**每条一个 golden_id**。per-Run 之后这些合成**一条**轨迹，
-    轨迹级 id = ``{task}__{run}`` ⇒ 旧单元 id **不再存在** ⇒ 挂在上面的
-    人核标注会**整批掉线**（而且没有报错——报表上只是少了几条）。
-
-    落到哪儿：看**判决有没有内容**
-    --------------------------
-    - ``label == unresolved``（**判不出来**）⇒ 落**轨迹级**：单元级没给出
-      任何判决 ⇒ 收成「这条轨迹也没判出来」。人核的这句话一个字不动。
-    - ``label`` 是实打实的分支 ⇒ 落**站点级**：这个判决说的是**那个站点**
-      （实测：``E001__57bbf995__site-2`` 的 round 2 = ``subscription_wall``，
-      说的是 vip.1905.com 这个站，而那条轨迹的末条结论是 ``unresolved``）
-      ⇒ 落回它自己的站点行，**不许**冒充整条轨迹的结论。
-
-    三条硬规矩
-    ----------
-    1. **禁止投票**：同一个 (新 id, round) 上出现**两个不同的 label** ⇒ 直接
-       报错退出，把分歧摆给人看；
-    2. **人话不许丢**：被合并的每一行都进 ``merged_notes``（原 id / 原 label /
-       原 note / 原署名 / 原时刻）；
-    3. **只改键不改内容**：label / note / 署名 / 时刻 / 软维度分**一个字不动**。
-
-    ⚠️ **动的是人核数据的键 ⇒ 需 owner 签字**（同 :func:`cmd_rekey` 的规矩）。
-    ⚠️ **默认 dry-run**；``--apply`` 才写盘。
-    """
-    golden_root = pathlib.Path(args.golden_root)
-    root = pathlib.Path(args.root)
-    ann_path = golden_root / ANNOTATIONS_FILE
-    if not ann_path.exists():
-        raise GoldenError(f"{ann_path} 不存在；没东西可迁")
-    annos = _load_jsonl(ann_path)
-
-    legacy_idx: list[int] = []
-    for i, r in enumerate(annos):
-        if _LEGACY_UNIT_ID.match(str(r.get("golden_id") or "")):
-            legacy_idx.append(i)
-    if not legacy_idx:
-        print("标注里没有旧的 per-unit id ⇒ 无需迁移")
-        return 0
-
-    # 存档按 task__run 取（缓存）。
-    archives: dict[str, Mapping[str, Any] | None] = {}
-
-    def _archive(task: str, run: str) -> Mapping[str, Any] | None:
-        key = f"{task}__{run}"
-        if key not in archives:
-            p = root / f"{key}.json"
-            if not p.exists():
-                archives[key] = None
-            else:
-                try:
-                    archives[key] = json.loads(p.read_text(encoding="utf-8"))
-                except json.JSONDecodeError:
-                    archives[key] = None
-        return archives[key]
-
-    # ── 逐行判去处 ──────────────────────────────────────────────────
-    dest_of_idx: dict[int, tuple[str, int, str]] = {}  # 行下标 → (新 id, round, scope)
-    unmappable: list[str] = []
-    for i in legacy_idx:
-        r = annos[i]
-        m = _LEGACY_UNIT_ID.match(str(r["golden_id"]))
-        assert m is not None
-        task, run, unit = m.group("task"), m.group("run"), m.group("unit")
-        rnd = int(r.get("round", 1))
-        label = str(r.get("label") or "")
-        if label == outcomerules.UNRESOLVED:
-            dest_of_idx[i] = (
-                rows_mod.trajectory_id(task, run), rnd, rows_mod.TRAJECTORY_SCOPE
-            )
-            continue
-        sid, how = _unit_site_golden_id(
-            task_id=task, run_id=run, unit=unit, archive=_archive(task, run)
-        )
-        if sid is None:
-            unmappable.append(f"{r['golden_id']}（label={label}）：{how}")
-            continue
-        dest_of_idx[i] = (sid, rnd, rows_mod.SITE_SCOPE)
-
-    if unmappable:
-        raise GoldenError(
-            "有单元级判决落不到位（不猜）：\n  "
-            + "\n  ".join(unmappable)
-            + "\n⇒ 单元→站点的配对判不出来 ⇒ 人工核对后再迁"
-            "（不许把判决挂到猜出来的站点上）"
-        )
-
-    # ── 按 (新 id, round) 分组，合并 ─────────────────────────────────
-    groups: dict[tuple[str, int], list[int]] = collections.defaultdict(list)
-    scope_of_group: dict[tuple[str, int], str] = {}
-    for i, (dest, rnd, scope) in dest_of_idx.items():
-        groups[(dest, rnd)].append(i)
-        scope_of_group[(dest, rnd)] = scope
-
-    legacy_ids = {str(annos[i].get("golden_id") or "") for i in legacy_idx}
-    existing: dict[tuple[str, int], int] = {}
-    for i, r in enumerate(annos):
-        if i in dest_of_idx:
-            continue
-        existing[(str(r.get("golden_id") or ""), int(r.get("round", 1)))] = i
-
-    conflicts: list[str] = []
-    merged_by_group: dict[tuple[str, int], dict[str, Any]] = {}
-    for key, idxs in sorted(groups.items()):
-        dest, rnd = key
-        rows = [annos[i] for i in idxs]
-        prev_i = existing.get(key)
-        if prev_i is not None:
-            rows.append(annos[prev_i])
-        labels = {str(r.get("label") or "") for r in rows}
-        if len(labels) > 1:
-            conflicts.append(
-                f"{dest} round={rnd}：{' / '.join(sorted(labels))}"
-                f"（来自 {' / '.join(str(annos[i]['golden_id']) for i in idxs)}）"
-            )
-            continue
-        # base = 时刻最晚的那一行（**内容照抄**，一个字不改）。
-        base_src = max(rows, key=lambda r: _ts(r.get("reviewed_at")))
-        merged = dict(base_src)
-        merged["golden_id"] = dest
-        merged["round"] = rnd
-        if scope_of_group[key] == rows_mod.TRAJECTORY_SCOPE:
-            merged["scope"] = rows_mod.TRAJECTORY_SCOPE
-        else:
-            merged.pop("scope", None)
-        # 软维度：逐维取最新（base 那份可能被别的维覆盖掉）。
-        merged["dimension_scores"] = _merge_dimension_scores(rows)
-        for f in ("dimension_note", "dimension_reviewed_by", "dimension_reviewed_at"):
-            if f not in merged:
-                for r in rows:
-                    if r.get(f):
-                        merged[f] = r[f]
-                        break
-        # 人话不许丢：每一行的来龙去脉都记一份。
-        merged["merged_notes"] = [
-            {
-                "source_golden_id": str(annos[i].get("golden_id") or ""),
-                "label": annos[i].get("label"),
-                "note": annos[i].get("note") or "",
-                "reviewed_by": annos[i].get("reviewed_by") or "",
-                "reviewed_at": annos[i].get("reviewed_at") or "",
-                "round": int(annos[i].get("round", 1)),
-            }
-            for i in idxs
-        ]
-        merged_by_group[key] = merged
-
-    if conflicts:
-        raise GoldenError(
-            "迁移撞上分歧（禁止投票，不替人挑一条当真的）：\n  "
-            + "\n  ".join(conflicts)
-            + "\n⇒ 人工核对后再迁"
-        )
-
-    # ── 报告（先看，再决定要不要 --apply）──────────────────────────
-    print(f"旧 per-unit 标注：{len(legacy_idx)} 条（{len(groups)} 个 (新 id, round) 组）")
-    for key, merged in sorted(merged_by_group.items()):
-        dest, rnd = key
-        scope = scope_of_group[key]
-        srcs = " / ".join(str(annos[i]["golden_id"]) for i in groups[key])
-        where = "轨迹级" if scope == rows_mod.TRAJECTORY_SCOPE else "站点级"
-        print(f"  {srcs}")
-        print(
-            f"    → {dest}（{where} · round {rnd}）label={merged.get('label')!r}"
-            f"  合并 {len(groups[key])} 条"
-        )
-        for mn in merged["merged_notes"]:
-            if mn["note"]:
-                print(f"      原话（{mn['source_golden_id']}）：{mn['note']}")
-
-    # 裁定 ② 的口径核对：**只报不修**——人核是权威，code 是被测对象
-    # （两者的差值正是 D-10 要量的东西）。
-    for key, merged in sorted(merged_by_group.items()):
-        if scope_of_group[key] != rows_mod.TRAJECTORY_SCOPE:
-            continue
-        dest, rnd = key
-        m = re.match(r"^(?P<task>.+?)__(?P<run>[0-9a-f]{8})$", dest)
-        if not m:
-            continue
-        concl = outcomerules.task_conclusion(_archive(m.group("task"), m.group("run")) or {})
-        want = concl.branch if concl.branch is not None else SUCCESS_LABEL
-        got = str(merged.get("label") or "")
-        if got != want:
-            print(
-                f"⚠️ {dest} round={rnd}：人核标签 {got!r} vs 裁定 ② 的末条结论 "
-                f"{want!r}（{concl.reason}）——**只报不修**：人核是权威"
-            )
-
-    if not args.apply:
-        print("[dry-run] 加 --apply 才写盘")
-        return 0
-
-    # ── 写盘 ────────────────────────────────────────────────────────
-    # ⚠️⚠️ **这张表与 ``id_alias.json`` 分开存**（2026-11-01 实测踩过）：
-    # 本表是**多对一**（合并语义），``id_alias.json`` 是 **1:1**（换行键用）。
-    # 合成一张 ⇒ 冻结行被按合并语义换键 ⇒ **同一个 id 出现两次**
-    # （v17 的 holdout 里 ``E001__57bbf995`` 出现 2 次；calibration 与
-    # holdout 里 ``E001__57bbf995__6a28d60d`` 各一次 ⇒ 同一 id 跨了两档）。
-    # ⇒ 本表**只记**（给人/外部工具查「旧 id 去哪了」），**代码不拿它换键**。
-    # ⚠️ **同一个旧 id 可能有多条判决**（round=1 与 round=2 落到不同去处）：
-    # 实测 ``E001__57bbf995__site-2`` 的 round 1（unresolved）收成轨迹级，
-    # round 2（subscription_wall）落回站点级 ⇒ **一个 id 两个去处**。
-    # 扁平表存不下 ⇒ 存**最小轮次**的去处（round=1 是主判决），
-    # 其余轮次的去处记在 ``rounds`` 里（逐轮精确）。
-    rounds_by_src: dict[str, dict[str, str]] = {}
-    for key, idxs in groups.items():
-        dest, rnd = key[0], key[1]
-        for i in idxs:
-            src = str(annos[i].get("golden_id") or "")
-            if src and src != dest:
-                rounds_by_src.setdefault(src, {})[str(rnd)] = dest
-    primary_map: dict[str, str] = {}
-    for src, dests in rounds_by_src.items():
-        primary_map[src] = dests[min(dests, key=lambda r: int(r))]
-    alias_doc = {
-        "schema_version": "1",
-        "created_at": _now_iso(),
-        "note": (
-            "per-Run 迁移（方案 23）：旧 P2 的 per-unit 轨迹 id"
-            "（`{task}__{run}__{search|site-N}`）→ per-Run 的 id。"
-            "判决没内容的（unresolved）收成轨迹级 `{task}__{run}`；"
-            "判决说的是某个站点的落回站点级 `{task}__{run}__{url_hash}`。"
-            "**历史冻结档不改写** ⇒ 这张表就是两个口径之间的桥。"
-            "⚠️ **这是「多对一」的合并表**（几个旧 id 合成一条新 id）⇒ "
-            "**代码不拿它给冻结行换键**（换键要 1:1 ⇒ 用 `id_alias.json`）。"
-            "⚠️ `map` 记的是**最小轮次**（round=1，主判决）的去处；"
-            "同一个旧 id 的其余轮次见 `rounds`。"
-        ),
-        "map": dict(sorted(primary_map.items())),
-        "rounds": {
-            src: dict(sorted(d.items(), key=lambda kv: int(kv[0])))
-            for src, d in sorted(rounds_by_src.items())
-        },
-    }
-    alias_path = golden_root / ID_ALIAS_TRAJECTORY_FILE
-    alias_path.write_text(
-        json.dumps(alias_doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8"
-    )
-    print(f"→ 已写 {alias_path}（{len(primary_map)} 条映射）")
-
-    # 标注表：把旧单元行换成合并后的行（位置 = 该组第一条旧行的位置）。
-    out_rows: list[dict[str, Any]] = []
-    emitted: set[tuple[str, int]] = set()
-    for i, r in enumerate(annos):
-        if i in dest_of_idx:
-            key = dest_of_idx[i][:2]
-            if key in emitted:
-                continue
-            emitted.add(key)
-            out_rows.append(merged_by_group[key])
-            continue
-        out_rows.append(r)
-    _dump_jsonl(ann_path, out_rows, force=True)
-    print(f"→ 已写 {ann_path}（{len(out_rows)} 条标注，{len(merged_by_group)} 条换了键）")
-    print(
-        "下一步：`candidates --force` 重建候选集（轨迹级）→ "
-        "`freeze --from-version <上一版>` 冻结新版本"
     )
     return 0
 
@@ -2772,7 +1863,6 @@ def _labeled_trajectories(
             continue  # 一条标注都没有 ⇒ 不是样本
         out.append(row)
     return out
-
 
 
 def _surface_tally(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -3658,7 +2748,7 @@ def _refresh_code(
     return new_parts, info
 
 
-def cmd_freeze(args: argparse.Namespace) -> int:
+def run_freeze(args: BuildOptions) -> int:
     golden_dir = pathlib.Path(args.golden_root)
     cand_path = golden_dir / CANDIDATES_FILE
     ann_path = golden_dir / ANNOTATIONS_FILE
@@ -4335,13 +3425,7 @@ def cmd_freeze(args: argparse.Namespace) -> int:
         f"  D9 建议间隔 {RETEST_INTERVAL_DAYS} 天、"
         f"重测 {RETEST_FRACTION[0]:.0%}–{RETEST_FRACTION[1]:.0%}"
     )
-    # M-53：「冻结了但没人推」要看得见。⚠️ **只提醒，不判断**——builder 不 import
-    # golden_ls（依赖方向是 golden_ls → golden），欠账由 `golden_ls pending` 算。
-    print(
-        "  ⇢ 若本版要上 LS：跑 `python -m trajectory_pipeline.evaluation.golden_ls "
-        "pending` 看欠账（冻结了但还没建项目的版本），"
-        f"再 `init-project --version {version}` + `upload --version {version}`"
-    )
+    print(f"  若 v{version} 需要人工复核，请先核对项目记录，再分别预演 golden_ls_init_project 和 golden_ls_upload。")
     return 0
 
 
@@ -4350,7 +3434,7 @@ def cmd_freeze(args: argparse.Namespace) -> int:
 # --------------------------------------------------------------------------
 
 
-def cmd_consistency(args: argparse.Namespace) -> int:
+def run_consistency(args: BuildOptions) -> int:
     """D9 单人 test-retest 自我一致性。
 
     读 annotations.jsonl 中 round1/round2 配对：
@@ -4410,6 +3494,10 @@ def cmd_consistency(args: argparse.Namespace) -> int:
         if isinstance((d := r2[i].get("interval_days")), (int, float))
     )
 
+    if args.json_out:
+        pathlib.Path(args.json_out).write_text(json.dumps(dict(
+            paired=len(paired_ids), agreement=hard_agree, kappa=hard_k,
+            soft=soft, intervals=intervals), allow_nan=False), encoding="utf-8")
     print(f"D9 test-retest 一致性（配对 {len(paired_ids)} 条）")
     print(
         f"  硬维度 label 一致率: {hard_agree:.1%}  Cohen's kappa: {_fmt_opt(hard_k)}  "
@@ -4528,7 +3616,7 @@ def _recompute_code_face(
     }
 
 
-def cmd_provenance(args: argparse.Namespace) -> int:
+def run_provenance(args: BuildOptions) -> int:
     """核验并登记**版本级评分面出处**（方案 16 C-11 补齐）。
 
     对每个版本产出三条**面**的记录：
@@ -4776,6 +3864,7 @@ def _read_provenance_registry(
 
 def _sample_on_disk_map(
     rows: Sequence[Mapping[str, Any]],
+    root: pathlib.Path | None = None,
 ) -> dict[str, bool]:
     """``golden_id → 该行对应的样本现在还能不能从盘上取到``。
 
@@ -4804,7 +3893,7 @@ def _sample_on_disk_map(
 
     out: dict[str, bool] = {}
     for key, gids in need.items():
-        path = PIPELINE_ROOT / f"{key}.json"
+        path = (root or PIPELINE_ROOT) / f"{key}.json"
         present: set[str] = set()
         if path.exists():
             try:
@@ -4822,7 +3911,7 @@ def _sample_on_disk_map(
 
     if neg_ids:
         neg_urls: set[str] = set()
-        neg_path = PIPELINE_ROOT / "negative.jsonl"
+        neg_path = (root or PIPELINE_ROOT) / "negative.jsonl"
         if neg_path.exists():
             for line in neg_path.read_text(encoding="utf-8").splitlines():
                 if not line.strip():
@@ -4919,7 +4008,7 @@ def _emit_calibration_artifacts(
 
     **只读派生**：不回写 ``v{N}/*.jsonl``，产物落 ``output/``（gitignore 内）。
 
-    ``snapshot`` / ``cards`` 可由调用方**预计算后传入**（``cmd_agreement``
+    ``snapshot`` / ``cards`` 可由调用方**预计算后传入**（``run_agreement``
     要拿同一份快照算 URL 级读数，同一份东西算两遍只会多一次漂移的机会）。
 
     ``provenance`` 是**版本级出处台账**（方案 16 C-11 补齐）：给存量冻结档
@@ -5078,7 +4167,7 @@ def _report_collection_accounts(
     )
 
 
-def cmd_agreement(args: argparse.Namespace) -> int:
+def run_agreement(args: BuildOptions) -> int:
     """D10 = 口径 C：代码判定 == 黄金集人工标签 / **调参池**样本数（≥90%）。
 
     站点级样本才有 code，轨迹级样本不计入。另出下钻口径 D（分支路由准确率，
@@ -5456,7 +4545,7 @@ def cmd_agreement(args: argparse.Namespace) -> int:
     projected = project_d10_rows(
         [e for e in snapshot.get("entries", []) if e.get("dimension") == HARD_DIM],
         rows_by_id,
-        on_disk=_sample_on_disk_map(rows),
+        on_disk=_sample_on_disk_map(rows, pathlib.Path(args.p2_root) if args.p2_root else None),
     )
     conflicts = url_gold_conflicts(projected, url_of)
     csum = summarize_conflicts(conflicts)
@@ -5525,11 +4614,7 @@ def cmd_agreement(args: argparse.Namespace) -> int:
             path=args.emit_url_conflicts,
             conflicts=conflicts,
             leakage=leak,
-            generated_by=(
-                "python -m trajectory_pipeline.evaluation.golden.builder "
-                f"agreement --version {args.version or 0} "
-                f"--emit-url-conflicts {_uc_shown}"
-            ),
+            generated_by=f"golden.agreement v{args.version or 0} → {_uc_shown}",
         )
 
     if args.json_out:
@@ -5649,7 +4734,7 @@ def cmd_agreement(args: argparse.Namespace) -> int:
 # scout 帮手：把 candidates / scout 三件套回溯到 Sample / OutcomeRef
 # --------------------------------------------------------------------------
 #
-# 黄金集的两条入口（cmd_candidates 与 cmd_from_scout）都依赖一个共同事实：
+# run_from_scout 依赖以下事实：
 # candidates.jsonl 里的 code 字典要么直接来自 P1 的 outcome（站点级），
 # 要么来自 P2 样本的 Sample.outcome（轨迹级）。前者已经在
 # _scan_archives 里做完，后者必须先把 scout row 的 sample_id
@@ -5701,7 +4786,6 @@ def _resolve_sample_for_scout_record(
     return None
 
 
-
 def _code_from_sample(sample: "Sample | None") -> dict[str, Any] | None:
     """从 Sample.outcome 提炼 code 字典。
 
@@ -5738,7 +4822,7 @@ def _resolve_sample_for_candidate(
 
     旧形状（站点级行）仍按 ``source_kind`` 分支走，**存量候选集照样读得懂**。
 
-    与 cmd_overlay_scout 配套使用。
+    与 run_overlay_scout 配套使用。
     """
     if rows_mod.is_trajectory_row(c):
         task_id = str(c.get("task_id") or "")
@@ -5826,7 +4910,6 @@ def _match_site_view(sample: "Sample", site: Mapping[str, Any]) -> "SiteView | N
         if url in (v.url, v.landed_url):
             hit = v
     return hit
-
 
 
 def _sorted_score_dist(counter: "collections.Counter") -> dict[Any, int]:
@@ -5974,7 +5057,7 @@ def _overlay_trajectory_row(
     return row
 
 
-def cmd_overlay_scout(args: argparse.Namespace) -> int:
+def run_overlay_scout(args: BuildOptions) -> int:
     """把 d2 / d4 / d5 / d6 评分回填进 candidates.jsonl。
 
     写回策略（方案 23 · per-Run）
@@ -5996,9 +5079,9 @@ def cmd_overlay_scout(args: argparse.Namespace) -> int:
     现有 code.branch、golden、retest 字段值不变。
 
     ⚠️ **D-2 自 rubric v1.4 起需要 LLM**（代码筛 + LLM 判语义）。本命令按
-    ``TRAJECTORY_LLM_*`` 自动建客户端（与 ``evaluation.cli`` / scout 同一条
+    ``TRAJECTORY_LLM_*`` 自动建客户端（与 ``evaluation.service`` / scout 同一条
     接线，见 :func:`evaluation.judge_backend.judge_client_from_env`）：
-    配了半份 ⇒ 抛 :class:`GoldenError`（main 退 2）；一个键都没配 ⇒ stderr
+    配了半份 ⇒ 抛 :class:`GoldenError`；一个键都没配 ⇒ stderr
     说明后继续，D-2 全部 ``undetermined``；``--no-llm`` 显式关闭。
     """
     from trajectory_pipeline.evaluation.judge_backend import judge_client_from_env
@@ -6011,7 +5094,7 @@ def cmd_overlay_scout(args: argparse.Namespace) -> int:
         try:
             llm_client = judge_client_from_env()
         except LLMUnavailable as exc:
-            # 配了键但缺件/非法 = 配置错误。**抛**（main 退 2），不静默
+            # 配了键但缺件/非法 = 配置错误。**抛**，不静默
             # 降级成「没配」——那会让半份配置看起来像一次正常的空跑。
             raise GoldenError(f"LLM 配置错误：{exc}") from None
         if llm_client is None:
@@ -6141,7 +5224,7 @@ def _scout_scores_of(record: Mapping[str, Any]) -> tuple[dict[str, Any], list[di
     return dims, detail
 
 
-def cmd_from_scout(args: argparse.Namespace) -> int:
+def run_from_scout(args: BuildOptions) -> int:
     scout_dir = pathlib.Path(args.scout_dir)
     if not scout_dir.is_dir():
         raise GoldenError(f"{scout_dir} 不是目录;先跑 scout")
@@ -6329,386 +5412,3 @@ def _archive_name(archive: Mapping[str, Any]) -> str:
         if isinstance(v, str) and v:
             return v
     return ""
-
-
-
-# --------------------------------------------------------------------------
-# CLI
-# --------------------------------------------------------------------------
-
-
-def cmd_d10_judge(args: argparse.Namespace) -> int:
-    """``d10-judge`` 子命令：D-10 **因子 B**（LLM 裁判）的薄入口。
-
-    ⚠️ **惰性 import**：``calibration.d10_judge`` 反向依赖本模块的读数常量
-    （经 ``d10_readout``），模块级 import 会成环。函数内 import 不改变
-    依赖方向——本模块仍不 import 评分器的实现，只在运行时调它。
-    """
-    from trajectory_pipeline.evaluation.calibration.d10_judge import (
-        cmd_d10_judge as _impl,
-    )
-
-    return _impl(args)
-
-
-def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
-        prog="python -m trajectory_pipeline.evaluation.golden.builder",
-        description="黄金集构建 / 标注 / 冻结 / 一致性测量（D9 / D10）",
-    )
-    ap.add_argument(
-        "--root",
-        default=str(PIPELINE_ROOT),
-        help=f"管线产物根：负样本池/P1 存档/P2 样例（默认 {PIPELINE_ROOT}）",
-    )
-    ap.add_argument(
-        "--golden-root",
-        default=str(GOLDEN_ROOT),
-        help=f"黄金集数据根（默认 {GOLDEN_ROOT}，独立于 output/ 纳入版本控制）",
-    )
-    sub = ap.add_subparsers(dest="cmd", required=True)
-
-    p_cand = sub.add_parser("candidates", help="[DEPRECATED] 从负样本池/P1 outcomes/P2 样例生成候选（不跑 rubric 评分）")
-    p_cand.add_argument("--dry-run", action="store_true", help="只统计不落盘")
-    p_cand.add_argument(
-        "--force", action="store_true", help="覆盖已存在的 candidates.jsonl"
-    )
-    p_cand.set_defaults(func=cmd_candidates)
-
-    p_rekey = sub.add_parser(
-        "rekey",
-        help=(
-            "换键：池行候选 id 从「行号口径」迁到「分支口径」——写 id_alias.json "
-            "并把 annotations.jsonl 的 golden_id 换掉（**标签内容不动**）。"
-            "默认 dry-run，--apply 才写盘"
-        ),
-    )
-    p_rekey.add_argument(
-        "--apply",
-        action="store_true",
-        help="真的写盘（默认只算不写）",
-    )
-    # ⚠️ ``--root`` / ``--golden-root`` 是**顶层**选项（子命令再定义一遍会
-    # 互相覆盖：子解析器的默认值会把顶层给的值冲掉）。
-    p_rekey.set_defaults(func=cmd_rekey)
-
-    p_migr = sub.add_parser(
-        "migrate-trajectory",
-        help=(
-            "迁移：把挂在旧 per-unit id（`{task}__{run}__{search|site-N}`）上的"
-            "人核标注迁到 per-Run 的 id（轨迹级 `{task}__{run}` / 站点级 "
-            "`{task}__{run}__{url_hash}`）——写 id_alias_trajectory.json，"
-            "**标签内容不动**。"
-            "默认 dry-run，--apply 才写盘"
-        ),
-    )
-    p_migr.add_argument(
-        "--apply",
-        action="store_true",
-        help="真的写盘（默认只算不写）",
-    )
-    p_migr.set_defaults(func=cmd_migrate_trajectory)
-
-    p_from_scout = sub.add_parser("from-scout", help="只读 scout 三件套 -> candidates.jsonl(quarantine 永不入)")
-    p_from_scout.add_argument("--scout-dir", required=True,
-                              help="指向 evaluation/scout 落盘目录")
-    p_from_scout.add_argument("--p2-root", default=str(PIPELINE_ROOT),
-                              help=f"P1 存档根（默认 {PIPELINE_ROOT}）；cmd 会借 split_archive 回溯 Sample.outcome 推 code")
-    p_from_scout.add_argument("--dry-run", action="store_true", help="只统计不落盘")
-    p_from_scout.add_argument("--force", action="store_true", help="覆盖已存在的 candidates.jsonl")
-    p_from_scout.set_defaults(func=cmd_from_scout)
-
-    p_overlay = sub.add_parser(
-        "overlay-scout",
-        help="回填 rubric 四维评分(d2/d4/d5/d6)到现有 candidates.jsonl,保留 code.branch 不动",
-    )
-    p_overlay.add_argument(
-        "--p2-root", default=str(PIPELINE_ROOT),
-        help=f"P1 存档根（默认 {PIPELINE_ROOT}）",
-    )
-    p_overlay.add_argument("--dry-run", action="store_true", help="只统计不落盘")
-    p_overlay.add_argument(
-        "--no-llm", action="store_true",
-        help="不建 LLM 客户端：D-2（rubric v1.4 需要 LLM 判语义）全部按 "
-             "fail-closed 落 undetermined。用于离线回填；不传则按 "
-             "TRAJECTORY_LLM_* 自动建。",
-    )
-    p_overlay.set_defaults(func=cmd_overlay_scout)
-
-    p_ann = sub.add_parser(
-        "annotate", help="合并人工标注（round1 初测 / round2 retest）"
-    )
-    p_ann.add_argument("--input", required=True, help="标注 JSONL 路径")
-    p_ann.add_argument(
-        "--dimensions-only",
-        action="store_true",
-        help=(
-            "只合并软维度分数（方案 16 · 填软维度金标）：输入可带"
-            "`{golden_id, dimension, gold_score}` 的工作表行或"
-            "`{golden_id, dimension_scores}` 的补丁；**label 一字不碰**，"
-            "`reviewed_by` 记进 `dimension_reviewed_by`（不覆盖标签署名人）"
-        ),
-    )
-    p_ann.add_argument(
-        "--force",
-        action="store_true",
-        help="允许覆盖：整行模式 = label 不一致时；--dimensions-only = 已有分数不同时",
-    )
-    p_ann.set_defaults(func=cmd_annotate)
-
-    p_frz = sub.add_parser(
-        "freeze", help="版本化冻结 + 调参池/回归集/持有集三档切分"
-    )
-    p_frz.add_argument("--version", type=int, default=0, help="版本号；缺省自动 +1")
-    p_frz.add_argument("--seed", type=int, default=42, help="分层切分随机种子")
-    p_frz.add_argument(
-        "--from-version",
-        type=int,
-        default=0,
-        metavar="N",
-        help=(
-            "继承 vN 的切分**原样重冻结**（行内容不动，只补/带回归集与三档口径）。"
-            "切分不读 candidates/annotations——回头重切会重新洗牌，"
-            "「v7 与 v6 逐行可比」就没了；给了 --refresh-scores / --refresh-code "
-            "时读 candidates（前者三个评分字段，后者 code）。源版本已有 "
-            "regression.jsonl 时原样带过来。"
-        ),
-    )
-    p_frz.add_argument(
-        "--refresh-scores",
-        action="store_true",
-        help=(
-            "继承式冻结时把每行的 pred 侧评分按 golden_id 从 candidates.jsonl 重挂"
-            "（dimension_scores / scores_detail / status；golden 与 code 不动）。"
-            "**不给它就带着上一版的旧分数走**，快照 pred 那一刻不是当前评分器的"
-            "输出（M-29）。只能配 --from-version 用。"
-        ),
-    )
-    p_frz.add_argument(
-        "--refresh-gold",
-        action="store_true",
-        help=(
-            "继承式冻结时把每行的 **gold 侧软维度分数**按 golden_id 从 "
-            "annotations.jsonl 重挂（只动 golden.dimension_scores；"
-            "label / code / pred 侧不动）。**金标变动 = 新基线**：manifest 落 "
-            "`gold_refresh.baseline_reset=true`，gate 拒绝拿本版与上一版比（退 2）。"
-            "只能配 --from-version 用。"
-        ),
-    )
-    p_frz.add_argument(
-        "--refresh-label",
-        action="store_true",
-        help=(
-            "继承式冻结时把每行的 **gold 侧 D-10 label**按 golden_id 从 "
-            "annotations.jsonl 重挂（只动 golden.label / label_label / "
-            "reviewed_by / reviewed_at / note；dimension_scores / code / pred "
-            "侧不动）。**label 变动 = 新基线**：manifest 落 "
-            "`label_refresh.baseline_reset=true`，gate 拒绝拿本版与上一版比（退 2）。"
-            "只能配 --from-version 用。"
-        ),
-    )
-    p_frz.add_argument(
-        "--refresh-surface",
-        action="store_true",
-        help=(
-            "继承式冻结时把每行的 **gold 侧观测面与观测时刻**按 golden_id 从 "
-            "annotations.jsonl 重挂（只动 golden.access_surface / golden.observed_at；"
-            "label / reviewed_by / note / code / pred 侧不动）。"
-            "**观测面变了不等于金标变了** ⇒ manifest 落 "
-            "`surface_refresh.baseline_reset=false`，本版与上一版仍逐行可比"
-            "（与 --refresh-gold / --refresh-label 相反）。"
-            "与 --refresh-label 互斥。只能配 --from-version 用。"
-        ),
-    )
-    p_frz.add_argument(
-        "--refresh-code",
-        action="store_true",
-        help=(
-            "继承式冻结时把每行的 pred 侧 code 按 golden_id 从 candidates.jsonl "
-            "重挂（只动 code；golden / dimension_scores / scores_detail / status "
-            "不动）。**code 是 pred 不是金标**：manifest 落 "
-            "`code_refresh.baseline_reset=false`，本版与上一版仍逐行可比"
-            "（与 --refresh-gold / --refresh-label 相反）。只能配 --from-version 用。"
-        ),
-    )
-    p_frz.add_argument(
-        "--backfill-labeled-sites",
-        action="store_true",
-        help=(
-            "继承式冻结时把**源版本三档里没有、但现在有人核 round=1 标注**的"
-            "站点行补进对应档。只补**已冻结轨迹**的站点（该轨迹在源版本三档里"
-            "至少有一条真站点行）；目标档 = 该轨迹其余站点所在的**唯一**档，"
-            "轨迹跨档则拒绝冻结（不猜——档位是 D-10 的分母口径）。行内容按 "
-            "candidates + annotations 现算，既有行逐字节不动。manifest 落 "
-            "`label_backfill`（baseline_reset=false；新增行在旧版侧记 "
-            "only_current）。只能配 --from-version 用。"
-        ),
-    )
-    p_frz.add_argument(
-        "--regression",
-        type=int,
-        default=0,
-        metavar="K",
-        help=(
-            f"从调参池切 K 条站点级行作回归集（黄金校准集；D-C8 建议 {REGRESSION_SIZE}）。"
-            "默认 0 = 不切（manifest 里如实记 0，不静默假定已切）。"
-            "源版本已有回归集时再给本选项直接报错：回归集一经冻结不得重切。"
-        ),
-    )
-    p_frz.add_argument(
-        "--regression-seed",
-        type=int,
-        default=REGRESSION_SEED,
-        help=f"回归集抽样种子（默认 {REGRESSION_SEED}；与切校准/持有的 --seed 分开）",
-    )
-    p_frz.add_argument("--dry-run", action="store_true", help="只输出 manifest 不落盘")
-    p_frz.add_argument(
-        "--force", action="store_true", help="切分偏差超 5pp 时也强制冻结（如实记录）"
-    )
-    p_frz.set_defaults(func=cmd_freeze)
-
-    p_con = sub.add_parser(
-        "consistency", help="D9 单人 test-retest 一致性（读当前 annotations.jsonl）"
-    )
-    p_con.set_defaults(func=cmd_consistency)
-
-    p_prov = sub.add_parser(
-        "provenance",
-        help=(
-            "登记**版本级评分面出处**（方案 16 C-11 补齐）：冻结行没记 "
-            "scorer_version 时，用当前代码面**重算**并逐行比对，得出"
-            "「复现得出来（可比）/ 复现不出来（已知不可比）」。"
-            "**只写档外的台账，不改冻结档、不改 candidates.jsonl**"
-        ),
-    )
-    p_prov.add_argument(
-        "--version", type=int, default=0,
-        help="只登记这一版；缺省 = 全部已冻结版本",
-    )
-    p_prov.add_argument(
-        "--p2-root", default=str(PIPELINE_ROOT),
-        help=f"P1 存档根（默认 {PIPELINE_ROOT}）",
-    )
-    p_prov.add_argument("--dry-run", action="store_true", help="只打印不落盘")
-    p_prov.set_defaults(func=cmd_provenance)
-
-    p_agr = sub.add_parser("agreement", help="D10 代码层与黄金集一致率")
-    p_agr.add_argument(
-        "--version", type=int, default=0, help="冻结版本号；缺省用未冻结的已标注候选"
-    )
-    p_agr.add_argument("--json-out", default="", help="结果落成 JSON")
-    p_agr.add_argument(
-        "--soft-dim",
-        nargs="*",
-        default=None,
-        help=(
-            "软维度名列表（白名单 d2..d9）；空 = 自动从黄金集 "
-            "``golden.dimension_scores`` 出现的 dim 探测（仅白名单内的）。"
-            "未登记名 fail-closed 抛 ValueError（plan §三·第一步 contract 1）。"
-        ),
-    )
-    p_agr.add_argument(
-        "--dim-tolerance",
-        type=int,
-        default=int(thresholds.value("soft_dim_tolerance")),
-        help=(
-            "软维度一致率容忍档差，|t-p| <= tolerance 计一致。"
-            "默认值取自 evaluation/scorers/thresholds.py（阈值唯一真源，"
-            "方案 16 C-14 / D-C6：改阈值不算 rubric 级变更）；"
-            "首次跑只发分布再定阈值（plan §三·第一步风险）。"
-        ),
-    )
-    p_agr.add_argument(
-        "--emit-disagreements",
-        nargs="?",
-        const=str(PIPELINE_ROOT / "calibration"),
-        default=None,
-        metavar="DIR",
-        help=(
-            "派生「全量预测快照 + 分歧卡」到 DIR/v{N}/（方案 16 C-15 / C-02）。"
-            "只读派生，不回写冻结档。不带参数 = output/pipeline/calibration；"
-            "不写该选项 = 不落盘。要求同时给 --version。"
-        ),
-    )
-    p_agr.add_argument(
-        "--force-snapshot",
-        action="store_true",
-        help=(
-            "允许覆盖已存在的 snapshot.json。**默认不许**：那份文件是"
-            "「上一轮判了什么」的唯一凭据，重盖章等于改历史（M-29 S3′）。"
-            "批次级断言 batch_asserts.json 同一纪律（同一次重算一起刷新）。"
-        ),
-    )
-    p_agr.add_argument(
-        "--p2-root",
-        default=str(PIPELINE_ROOT),
-        help=(
-            "P1 存档根——批次级断言（B-1/B-2/B-4）按 (task_id, run_id) "
-            "回读存档；缺省 output/pipeline。⚠️ 读不到存档的 run 记"
-            "「测不成」，**不猜**（不是不通过，也不是通过）。"
-        ),
-    )
-    p_agr.add_argument(
-        "--emit-url-conflicts",
-        nargs="?",
-        const=str(GOLDEN_ROOT / "url_gold_conflicts.md"),
-        default="",
-        metavar="PATH",
-        help=(
-            "落「URL 级金标冲突清单」（M-30）：机器填事实块，人填「定性 / "
-            "裁定依据」两列。重跑只刷新事实块，**已填结论原样保留**。"
-            "不带参数 = golden/data/url_gold_conflicts.md。"
-        ),
-    )
-    p_agr.set_defaults(func=cmd_agreement)
-
-    # D-10 因子 B（依据陈述）的 LLM 裁判——与 agreement **分开**的一条命令：
-    # agreement 读的是因子 A 的一致率（上岗线口径），本命令产出每站点的
-    # 1–5 档补充读数。合进 agreement 会把两个问题混成一个分母。
-    p_d10 = sub.add_parser(
-        "d10-judge",
-        help="D-10 因子 B：LLM 裁判（依据陈述）逐站点出档",
-    )
-    p_d10.add_argument(
-        "--version", type=int, default=0,
-        help="冻结版本号；不给 = versions.jsonl 里的最新一版",
-    )
-    p_d10.add_argument(
-        "--golden-root", default=str(GOLDEN_ROOT), help="黄金集根（默认 %(default)s）",
-    )
-    p_d10.add_argument(
-        "--p2-root", default=str(PIPELINE_ROOT),
-        help="P1 存档根（默认 %(default)s）——观察从这里反查",
-    )
-    p_d10.add_argument(
-        "--out", default="",
-        help="逐行读数路径（缺省 calibration/v{N}/d10_judge.jsonl）",
-    )
-    p_d10.add_argument("--limit", type=int, default=0, help="只跑前 N 行（调试用）")
-    p_d10.add_argument(
-        "--show-sealed", action="store_true",
-        help=(
-            "破封：把持有集（D-C5）/ 回归集（D-C8）也读出来。默认不读"
-            "（封存面读一眼就回不去）；开了也只作展示，不进任何判定"
-        ),
-    )
-    p_d10.set_defaults(func=cmd_d10_judge)
-    return ap
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    ap = build_parser()
-    args = ap.parse_args(argv)
-    try:
-        return int(args.func(args) or 0)
-    except GoldenError as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        return 2
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

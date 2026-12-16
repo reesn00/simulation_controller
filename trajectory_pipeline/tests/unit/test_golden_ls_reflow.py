@@ -18,10 +18,8 @@
 7. **写回走 ``builder annotate``**：不另写一套合并逻辑（那是唯一真源）。
 """
 
-import io
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
 
@@ -29,18 +27,6 @@ from trajectory_pipeline.evaluation.golden_ls import reflow as reflow_mod
 
 
 # ── 工具 ────────────────────────────────────────────────────
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        from trajectory_pipeline.evaluation.golden_ls import cli
-
-        try:
-            rc = cli.main(argv)
-        except SystemExit as exc:  # pragma: no cover
-            rc = int(exc.code or 0)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _dump(path: pathlib.Path, rows: list[dict]) -> None:
@@ -526,48 +512,3 @@ def test_逐行force_一行改判不替整批开路(tmp_path):
     ann = {r["golden_id"]: r for r in _read(root / "annotations.jsonl")}
     assert ann["g1"]["label"] == "success"
     assert ann["g2"]["label"] == "success"
-
-
-# ── H-3：CLI 的保护（不静默覆盖人工工作表 / 绑定版本）─────────
-
-
-def _patch_worksheet_sources(monkeypatch, tmp_path):
-    """把 worksheet 命令的三处外部读取接到内存/临时目录。"""
-    from trajectory_pipeline.evaluation.golden_ls import cli
-
-    monkeypatch.setattr(
-        cli, "_version_dir", lambda version, root=None: tmp_path / "calib" / f"v{version}"
-    )
-    monkeypatch.setattr(
-        cli,
-        "_load_trajectories",
-        lambda version, golden_root=None: [_gold("T001__r1")],
-    )
-    monkeypatch.setattr(cli, "_load_annotations", lambda golden_root=None: {"T001__r1": _ann("T001__r1")})
-    monkeypatch.setattr(
-        cli, "_read_ls_verdicts", lambda path: [_record("T001__r1", verdict="agree")]
-    )
-    return cli
-
-
-def test_工作表已存在时不覆盖_要force(tmp_path, monkeypatch):
-    """H-3 #5：重跑 worksheet 会冲掉人填好的三栏 ⇒ 缺省拒绝。"""
-    _patch_worksheet_sources(monkeypatch, tmp_path)
-    argv = [
-        "--golden-root", str(tmp_path / "golden"),
-        "reflow", "worksheet", "--version", "7",
-    ]
-    rc, _, err = _run(argv)
-    assert rc == 0, err
-    ws = tmp_path / "calib" / "v7" / "reflow_worksheet.traj.jsonl"
-    assert ws.exists()
-
-    ws.write_text('{"golden_id": "T001__r1", "手工": "填好的三栏"}\n', encoding="utf-8")
-    rc, _, err = _run(argv)
-    assert rc == 2
-    assert "已存在" in err
-    assert "手工" in ws.read_text(encoding="utf-8")  # 人工内容一个字没动
-
-    rc, _, err = _run(argv + ["--force"])
-    assert rc == 0, err
-    assert "手工" not in ws.read_text(encoding="utf-8")  # --force 才覆盖

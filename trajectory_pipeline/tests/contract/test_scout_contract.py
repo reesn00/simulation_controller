@@ -115,16 +115,3 @@ class TestNonSampleBranchMirror:
             m.startswith("trajectory_pipeline.executor")
             for m in scout_imps
         )
-
-
-# ── A3:scout cli 是独立入口 ──────────────────────────────────────
-
-
-class TestScoutCliIsStandalone:
-    """scout/cli.py 是 evaluation.cli 的 sibling,不是其内部函数。"""
-
-    def test_cli_可被runpy_直接调用(self) -> None:
-        # 仅 import,不 invoke;以防环境变化让 main() 跑起来
-        from trajectory_pipeline.evaluation.scout import cli as _cli  # noqa: F401
-        assert hasattr(_cli, "main")
-        assert callable(_cli.main)

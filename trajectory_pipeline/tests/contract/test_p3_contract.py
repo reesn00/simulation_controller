@@ -41,7 +41,7 @@ from trajectory_pipeline.storage import read_p3, write_p3
 
 STORAGE_PKG = Path(read_p3.__file__).parent
 VIEWS_SRC = Path(views.__file__)
-DOC = STORAGE_PKG.parent / "docs" / "contracts" / "P3-views.md"
+DOC = STORAGE_PKG.parent / "docs" / "01-架构总览.md"
 
 
 def _sources() -> list[Path]:
@@ -207,7 +207,7 @@ class Test视图名与渲染侧一致:
         }
         assert actual == expected, (
             f"to_meta 键集漂移：多 {actual - expected} / 少 {expected - actual}。"
-            f"改动请同步 docs/contracts/P3-views.md"
+            f"改动请同步 docs/01-架构总览.md 的 P3 三视图小节"
         )
 
 
@@ -241,7 +241,10 @@ class Test契约文档不是摆设:
     @pytest.fixture(scope="class")
     def doc_text():
         assert DOC.exists(), f"{DOC} 不存在——P3 字段级契约是模块 6 的交付物之一"
-        return DOC.read_text(encoding="utf-8")
+        text = DOC.read_text(encoding="utf-8")
+        _, heading, section = text.partition("### P3 三视图")
+        assert heading
+        return section.split("\n## ", 1)[0]
 
     @staticmethod
     @pytest.fixture(scope="class")

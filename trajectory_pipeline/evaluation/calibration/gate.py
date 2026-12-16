@@ -33,13 +33,11 @@
 
 from __future__ import annotations
 
-import argparse
 import contextlib
 import io
 import json
 import pathlib
 import re
-import sys
 from typing import Any, Callable, Mapping, Sequence
 
 from trajectory_pipeline.evaluation.batch.report import (
@@ -48,16 +46,11 @@ from trajectory_pipeline.evaluation.batch.report import (
     load_batch_asserts,
 )
 from trajectory_pipeline.evaluation.calibration.snapshot import load_snapshot
-from trajectory_pipeline.evaluation.calibration.triage import (
-    TriageError,
-    load_triage,
-)
 from trajectory_pipeline.evaluation.calibration.verify import (
     DEFAULT_SNAPSHOT_ROOT,
     GATE_PASS,
     VerifyError,
     analyze,
-    render,
 )
 from trajectory_pipeline.evaluation.golden.builder import GOLDEN_ROOT
 from trajectory_pipeline.evaluation.golden.splits import SPLIT_FILES
@@ -154,14 +147,12 @@ def _emit_via_builder(
     version: int, *, golden_root: pathlib.Path, calibration_root: pathlib.Path
 ) -> pathlib.Path:
     """跑 ``agreement --version N --emit-disagreements``（进程内，同一条实现）。"""
-    from trajectory_pipeline.evaluation.golden.builder import GoldenError, cmd_agreement
+    from trajectory_pipeline.evaluation.golden.builder import BuildOptions, GoldenError, run_agreement
 
-    ns = argparse.Namespace(
-        golden_root=str(golden_root),
+    options = BuildOptions(
+        golden_root=golden_root,
         version=version,
-        emit_disagreements=str(calibration_root),
-        json_out="",
-        soft_dim=[],
+        emit_disagreements=calibration_root,
         dim_tolerance=int(thresholds.value("soft_dim_tolerance")),
         # 闸门的活儿就是**每次从冻结档重算**快照（盘上那份可能还是上一轮的
         # 读数，复用它就等于拿旧答案判新版本）。所以这里显式允许覆盖——
@@ -172,7 +163,7 @@ def _emit_via_builder(
     buf = io.StringIO()
     try:
         with contextlib.redirect_stdout(buf):
-            cmd_agreement(ns)
+            run_agreement(options)
     except GoldenError as exc:
         # 冻结档本身不成立（回归集被改过 / 调参池为空 / 尺子版本不认识）——
         # 这些都不是"这次改动不行"，是"这次的输入不可信"。
@@ -339,112 +330,6 @@ def run(
     return report, (EXIT_PASS if report.get("gate") == GATE_PASS else EXIT_REJECT)
 
 
-
-
-# --------------------------------------------------------------------------
-# CLI
-# --------------------------------------------------------------------------
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    ap = argparse.ArgumentParser(
-        prog="gate",
-        description=(
-            "冻结时闸门（C-09）：本轮冻结版 vs 上一版 → 净改善 / 无类回归 / "
-            "回归集 regressed=0 / 同桶清零。退出码 0 通过 / 1 驳回 / 2 测不成"
-        ),
-    )
-    ap.add_argument(
-        "--current-version", type=int, default=0,
-        help="本轮冻结版（缺省 = 最新冻结版）",
-    )
-    ap.add_argument(
-        "--baseline-version", type=int, default=0,
-        help="基线冻结版（缺省 = 本轮之前最近的一版；没有就退 2）",
-    )
-    ap.add_argument(
-        "--golden-root", default=str(GOLDEN_ROOT),
-        help=f"黄金集数据根（默认 {GOLDEN_ROOT}）",
-    )
-    ap.add_argument(
-        "--calibration-root", default=str(DEFAULT_SNAPSHOT_ROOT),
-        help=f"派生快照根（默认 {DEFAULT_SNAPSHOT_ROOT}）",
-    )
-    ap.add_argument(
-        "--no-emit", dest="emit", action="store_false",
-        help="不重算快照（只读盘上的 snapshot.json；缺了退 2）",
-    )
-    ap.add_argument(
-        "--class-tolerance", type=float,
-        default=thresholds.value("class_regression_tolerance"),
-        help=(
-            "类回归容差（同 verify；缺省 0，放宽属 D-C6 阈值变更——"
-            "owner 裁定：阈值调整**不算** rubric 级变更，改 "
-            "evaluation/scorers/thresholds.py 那张唯一真源即可）"
-        ),
-    )
-    ap.add_argument(
-        "--triage", nargs="*", default=None,
-        help="分诊表 JSONL；给了才判「同桶清零」",
-    )
-    ap.add_argument(
-        "--bucket", nargs="*", default=[],
-        help="本次改动针对的桶（配 --triage）",
-    )
-    ap.add_argument("--json-out", default="", help="报告落成 JSON")
-    args = ap.parse_args(argv)
-
-    try:
-        report, code = run(
-            golden_root=args.golden_root,
-            calibration_root=args.calibration_root,
-            current_version=args.current_version,
-            baseline_version=args.baseline_version,
-            triage=load_triage(args.triage),
-            buckets=args.bucket or (),
-            class_tolerance=args.class_tolerance,
-            emit=args.emit,
-        )
-    except (GateError, VerifyError, TriageError) as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        print(
-            f"退出码 {EXIT_UNABLE}（测不成）：**不是驳回**——判据根本没跑完，"
-            "别把这条读成「这次改动不行」",
-            file=sys.stderr,
-        )
-        return EXIT_UNABLE
-
-    meta = report["gate_meta"]
-    print(
-        f"⚖ 冻结时闸门：v{meta['baseline_version']} → v{meta['current_version']}"
-        f"（{'已重算快照' if meta['emitted'] else '只读盘上快照'}）"
-    )
-    print(render(report))
-    if args.json_out:
-        out = pathlib.Path(args.json_out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(
-            json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"
-        )
-        print(f"→ 报告已写 {out}")
-    if code == EXIT_PASS:
-        print(f"退出码 {EXIT_PASS}（通过）：这一版可以采纳")
-    else:
-        print(
-            f"退出码 {EXIT_REJECT}（驳回）：判据没过，**这次改动不行**——"
-            "别修门，修改动"
-        )
-    return code
-
-
-if __name__ == "__main__":  # pragma: no cover
-    raise SystemExit(main())
-
-
 __all__ = [
     "EXIT_PASS",
     "EXIT_REJECT",
@@ -452,7 +337,6 @@ __all__ = [
     "GateError",
     "ensure_snapshot",
     "list_versions",
-    "main",
     "resolve_versions",
     "run",
 ]

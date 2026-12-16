@@ -52,14 +52,11 @@
 from __future__ import annotations
 
 import json
-import pathlib
 
 import pytest
 
-ANNOTATIONS = (
-    pathlib.Path(__file__).resolve().parents[2]
-    / "evaluation" / "golden" / "data" / "annotations.jsonl"
-)
+
+from trajectory_pipeline.tests.historical_golden import historical_rows, historical_text
 
 #: 人类署名。``manual-review`` = INC37 之前人工复核批的署名；
 #: ``reesn`` = owner 本人在方案 16/19 金标重标定（2026-10-24 起）改签用的
@@ -167,11 +164,7 @@ EXPECTED_DIST_2026_10_14 = {
 
 
 def _load_annotations():
-    return [
-        json.loads(line)
-        for line in ANNOTATIONS.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    return historical_rows("annotations.jsonl")
 
 
 def _trajectory_alias() -> dict[tuple[str, int], str]:
@@ -180,10 +173,7 @@ def _trajectory_alias() -> dict[tuple[str, int], str]:
     ``map`` 记最小轮次（round=1）的去处，``rounds`` 记逐轮。缺表 → 空映射
     （**不猜**：没有桥就按原 id 比）。
     """
-    path = ANNOTATIONS.parent / "id_alias_trajectory.json"
-    if not path.exists():
-        return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(historical_text("id_alias_trajectory.json"))
     out: dict[tuple[str, int], str] = {}
     for old, new in (data.get("map") or {}).items():
         out[(old, 1)] = new
@@ -195,8 +185,6 @@ def _trajectory_alias() -> dict[tuple[str, int], str]:
 
 @pytest.fixture(scope="module")
 def annotations():
-    if not ANNOTATIONS.exists():
-        pytest.skip("annotations.jsonl missing")
     return _load_annotations()
 
 

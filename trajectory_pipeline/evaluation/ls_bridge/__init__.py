@@ -22,7 +22,7 @@
     ⚠️ **绝不 PATCH label_config**（那会覆盖标注员在 LS 端的改动）
     ⚠️ **默认跳过有人工标注的卡**（PATCH data 会不会影响 annotation 未验过）
 
-入口: ``python -m trajectory_pipeline.evaluation.ls_bridge``
+上传与刷新使用编排配置 ``scout_ls_upload``、``scout_ls_refresh``。
 （status / init-project / upload / refresh / purge）。配置走 ``TRAJECTORY_LS_*``
 环境变量。迁移自 ``archive/v1/label_studio``（照读重写, 未 import）。
 """

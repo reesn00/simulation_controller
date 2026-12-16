@@ -260,7 +260,7 @@ class Test保真口径:
         assert [e["name"] for e in out["interactive_elements"]] == ["立即播放", "选集"]
 
     def test_精炼侧与渲染侧候选键一致(self):
-        from trajectory_pipeline.executor import cli
+        from trajectory_pipeline.refine.batch import _refine_inputs
         from trajectory_pipeline.refine import reader
 
         obs = _obs()
@@ -269,15 +269,15 @@ class Test保真口径:
             "observation": obs, "error": "",
         }]}
         spec = reader.iter_observations(archive)[0]
-        body, _cand, _limit, elements, links = cli._refine_inputs(spec, semantic=True)
+        body, _cand, _limit, elements, links = _refine_inputs(spec, semantic=True)
         assert refine_sidecar.selection_key(body, elements=elements, links=links) == _selection_key(obs)
 
     def test_读步候选键与整页不同(self):
-        from trajectory_pipeline.executor import cli
+        from trajectory_pipeline.refine.batch import _refine_inputs
         from trajectory_pipeline.refine import reader
 
         obs = _obs(read="interactive")
         spec = reader.iter_observations({"steps": [{"observation": obs}]})[0]
-        body, _cand, _limit, elements, links = cli._refine_inputs(spec, semantic=True)
+        body, _cand, _limit, elements, links = _refine_inputs(spec, semantic=True)
         assert links == []
         assert refine_sidecar.selection_key(body, elements=elements, links=links) != _selection_key(_obs())

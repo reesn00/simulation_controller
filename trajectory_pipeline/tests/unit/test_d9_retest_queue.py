@@ -21,39 +21,29 @@
 
 不在本测试范围：
 
-    - ``annotations.jsonl`` round=2 是否存在——那是 ``builder.cmd_consistency``
+    - ``annotations.jsonl`` round=2 是否存在——那是 ``builder.run_consistency``
       关心的事，不重复造轮子；
     - retest 实际打分（14 天后的事）——脚本是一次性产物，留它反成债。
 """
 from __future__ import annotations
 
-import json
-import pathlib
-from collections import Counter
 from datetime import datetime
 
 import pytest
 
-QUEUE = pathlib.Path(__file__).resolve().parents[2] / "evaluation" / "golden" / "data" / "d9_retest_queue.jsonl"
-V3_CALIB = pathlib.Path(__file__).resolve().parents[2] / "evaluation" / "golden" / "data" / "v3" / "calibration.jsonl"
+from trajectory_pipeline.tests.historical_golden import historical_rows
+
 
 RETEST_FRACTION = (0.20, 0.30)
 
 
 def _load_queue() -> list[dict]:
-    assert QUEUE.exists(), f"队列文件缺失：{QUEUE}（INC35 一次性脚本未跑）"
-    rows = []
-    for line in QUEUE.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        rows.append(json.loads(line))
-    return rows
+    return historical_rows("d9_retest_queue.jsonl")
 
 
 def _v3_manual_review() -> list[dict]:
-    rows = [json.loads(l) for l in V3_CALIB.read_text(encoding="utf-8").splitlines() if l.strip()]
-    return [r for r in rows if (r.get("golden") or {}).get("reviewed_by") == "manual-review"]
+    return [r for r in historical_rows("v3/calibration.jsonl")
+            if (r.get("golden") or {}).get("reviewed_by") == "manual-review"]
 
 
 class Test队列形状:

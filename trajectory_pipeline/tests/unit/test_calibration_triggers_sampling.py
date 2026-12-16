@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import json
 import pathlib
-import sys
 
 import pytest
 
@@ -240,33 +239,6 @@ def test_T3不给引用标记时不出数():
 # ---------------------------------------------------------------------------
 
 
-def test_cli_快照不存在退2(tmp_path, capsys):
-    assert tg.main(["--version", "7", "--out", str(tmp_path)]) == 2
-    assert "不是「驳回」" in capsys.readouterr().err
-
-
-def test_cli_一条都测不到退2(tmp_path, capsys):
-    """全 ungraded ⇒ T-1/T-4 也测不到 ⇒ 退 2（不是「0 = 通过」）。"""
-    snap = _snap([_entry(dimension="d5", rubric_ref="D-5", verdict="ungraded")])
-    root = tmp_path / "calibration"
-    path = root / "v7" / "snapshot.json"
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
-    assert tg.main(["--version", "7", "--out", str(root)]) == 2
-    assert "0 条样本" in capsys.readouterr().err
-
-
-def test_cli_正常出读数退0并落盘(tmp_path, capsys):
-    root = tmp_path / "calibration"
-    path = root / "v7" / "snapshot.json"
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps(_mixed(), ensure_ascii=False), encoding="utf-8")
-    assert tg.main(["--version", "7", "--out", str(root)]) == 0
-    report = json.loads((root / "v7" / "triggers.json").read_text(encoding="utf-8"))
-    assert {s["id"] for s in report["signals"]} == set(tg.SIGNAL_IDS)
-    assert "不判合格" in capsys.readouterr().out
-
-
 # ---------------------------------------------------------------------------
 # C-19 · 分层
 # ---------------------------------------------------------------------------
@@ -420,7 +392,7 @@ def test_派生根锚在pipeline输出下():
     from trajectory_pipeline.evaluation.golden.builder import PIPELINE_ROOT
 
     assert tg.DEFAULT_CALIBRATION_ROOT == PIPELINE_ROOT / "calibration"
-    assert sp.DEFAULT_CALIBRATION_ROOT is tg.DEFAULT_CALIBRATION_ROOT
+    assert sp.sample_path(tg.DEFAULT_CALIBRATION_ROOT, 7).parent == PIPELINE_ROOT / "calibration/v7"
 
 
 def test_读数与抽样不依赖分诊工作表():
@@ -442,46 +414,3 @@ def test_读数与抽样不依赖分诊工作表():
         assert not any(m.endswith("calibration.worklist") for m in modules), (
             f"{mod.__name__} 不该依赖 worklist"
         )
-
-
-# ---------------------------------------------------------------------------
-# C-19 · CLI
-# ---------------------------------------------------------------------------
-
-
-def _write_snapshot(root: pathlib.Path, snap) -> pathlib.Path:
-    path = root / "v7" / "snapshot.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(snap, ensure_ascii=False), encoding="utf-8")
-    return path
-
-
-def test_cli_两次落盘逐行相同(tmp_path, capsys):
-    root = tmp_path / "calibration"
-    _write_snapshot(root, _mixed())
-    assert sp.main(["--version", "7", "--out", str(root)]) == 0
-    first = (root / "v7" / "sample.jsonl").read_text(encoding="utf-8")
-    assert sp.main(["--version", "7", "--out", str(root)]) == 0
-    assert (root / "v7" / "sample.jsonl").read_text(encoding="utf-8") == first
-
-
-def test_cli_不覆盖worksheet(tmp_path):
-    """worksheet 是分歧卡的判读表，sample 是判读**谁**的清单——两份不能互相覆盖。"""
-    root = tmp_path / "calibration"
-    _write_snapshot(root, _mixed())
-    sheet = root / "v7" / "worksheet.jsonl"
-    sheet.write_text('{"bucket": ""}\n', encoding="utf-8")
-    assert sp.main(["--version", "7", "--out", str(root)]) == 0
-    assert sheet.read_text(encoding="utf-8") == '{"bucket": ""}\n'
-
-
-def test_cli_一条都抽不到退2(tmp_path, capsys):
-    root = tmp_path / "calibration"
-    _write_snapshot(root, _snap([_entry(verdict="ungraded")]))
-    assert sp.main(["--version", "7", "--out", str(root)]) == 2
-    assert "0 条样本" in capsys.readouterr().err
-
-
-def test_cli_配额非法退2(tmp_path, capsys):
-    assert sp.main(["--version", "7", "--out", str(tmp_path), "--quota", "0"]) == 2
-    assert "配额 0" in capsys.readouterr().err

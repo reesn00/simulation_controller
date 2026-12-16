@@ -19,7 +19,6 @@
 
 from __future__ import annotations
 
-import argparse
 
 import pytest
 
@@ -613,64 +612,3 @@ class TestReflowTrajectoryGate:
             gold_rows={"T001__a": row},
         )
         assert any("reviewed_by" in e for e in errors)
-
-
-# ── 8. CLI 的粒度开关 ────────────────────────────────────────
-
-
-class TestCliScope:
-    def _ns(self, **kwargs) -> argparse.Namespace:
-        return argparse.Namespace(**kwargs)
-
-    def test_缺省是轨迹级(self) -> None:
-        """裁定④：一个标注单元 = 一条轨迹。"""
-        from trajectory_pipeline.evaluation.golden_ls import cli
-
-        assert cli._scope_of(self._ns()) == scope_mod.SCOPE_TRAJECTORY
-
-    def test_点名站点级走历史口径(self) -> None:
-        from trajectory_pipeline.evaluation.golden_ls import cli
-
-        assert cli._scope_of(self._ns(scope="site")) == scope_mod.SCOPE_SITE
-
-    def test_认不出的粒度报错(self) -> None:
-        from trajectory_pipeline.evaluation.golden_ls import cli
-
-        with pytest.raises(cli.GoldenCliError):
-            cli._scope_of(self._ns(scope="traj"))
-
-    def test_两个粒度的产物文件名不重样(self) -> None:
-        """同名 ⇒ 一个粒度的产物把另一个盖掉 ⇒ 回流读到的是另一个粒度的内容。"""
-        from trajectory_pipeline.evaluation.golden_ls import cli
-
-        assert (
-            cli._annotations_export_name(scope_mod.SCOPE_SITE)
-            != cli._annotations_export_name(scope_mod.SCOPE_TRAJECTORY)
-        )
-        assert (
-            cli._label_config_name(scope_mod.SCOPE_SITE)
-            != cli._label_config_name(scope_mod.SCOPE_TRAJECTORY)
-        )
-        assert (
-            cli._worksheet_name(scope_mod.SCOPE_SITE)
-            != cli._worksheet_name(scope_mod.SCOPE_TRAJECTORY)
-        )
-
-    def test_命令行接受scope(self) -> None:
-        from trajectory_pipeline.evaluation.golden_ls import cli
-
-        ap = cli._build_parser()
-        args = ap.parse_args(
-            ["upload", "--version", "17", "--scope", "trajectory"]
-        )
-        assert args.scope == "trajectory"
-        args = ap.parse_args(["upload", "--version", "17", "--scope", "site"])
-        assert args.scope == "site"
-
-    def test_命令行不接受乱写的粒度(self) -> None:
-        from trajectory_pipeline.evaluation.golden_ls import cli
-
-        with pytest.raises(SystemExit):
-            cli._build_parser().parse_args(
-                ["upload", "--version", "17", "--scope", "traj"]
-            )

@@ -92,6 +92,7 @@ from typing import (
     Mapping,
 )
 
+from trajectory_pipeline.outcomerules import reported_urls, urls_in_text
 from trajectory_pipeline.common.elements import ELEMENT_VOCAB_HTML_TAG
 from trajectory_pipeline.common.field_limits import (
     AGENT_BODY_WINDOW,
@@ -402,6 +403,7 @@ class AgentTask:
     #: 多报一条就要多开一个 tab 真实访问一次，那是真金白银的往返。
     max_selected: int = 5
     goal: str = ""
+    min_urls: int = 0
 
     def __post_init__(self) -> None:
         """未知的 kind **在构造期报错**。
@@ -884,6 +886,10 @@ def _parse_selected(
         return ()
     if report.get("reached") is not True:
         return ()  # 放弃形态不交链接
+    return _selected_rows(report)
+
+
+def _selected_rows(report: Mapping[str, Any]) -> tuple[SelectedRef, ...] | None:
     rows = report.get("selected")
     if not isinstance(rows, (list, tuple)) or not rows:
         return None
@@ -1303,6 +1309,33 @@ _MAX_ATTEMPTS: Final = 3
 _GUIDANCE_LIMIT: Final = 2
 
 
+def _play_url_rule(task: AgentTask) -> str:
+    return (
+        f"播放成功时必须在 report.selected 中提交至少 {task.min_urls} 个不同的完整网址，"
+        "包含当前观察的 url，逐字复制播放页地址。其余网址只能来自当前观察的 links。"
+        "每项格式为 {\"url\": \"...\", \"why\": \"页面证据\"}。无法核实就如实放弃。"
+    )
+
+
+def _play_delivery(instr: ActionInstruction, obs: Observation, minimum: int) -> ActionInstruction | None:
+    """Accept only model-supplied URLs grounded in the current observation."""
+    report = instr.report or {}
+    urls = reported_urls(report)
+    if len(urls) < minimum or obs.url not in urls:
+        return None
+    visible = {obs.url, *(link.href for link in obs.links or ())}
+    if not (urls | urls_in_text(instr.why)) <= visible:
+        return None
+    clean = {"reached": True, "why": instr.why}
+    refs = ()
+    if report.get("selected"):
+        refs = _selected_rows(report)
+        if not refs or any(ref.url not in urls or not urls_in_text(ref.why) <= visible for ref in refs):
+            return None
+        clean["selected"] = [{"url": ref.url, "why": ref.why} for ref in refs]
+    return replace(instr, report=clean, selected=refs)
+
+
 def _rules_of(task: AgentTask) -> str:
     """纪律清单（system prompt 的最后一段）。
 
@@ -1319,6 +1352,8 @@ def _rules_of(task: AgentTask) -> str:
         "think 是你当时的判断依据，空着等于这一步没有决策记录。",
         "ref 只能用最近一次观察的 interactive 列表里出现过的，绝不自己编号。",
     ]
+    if task.kind == TASK_PLAY and task.min_urls:
+        rules.append(_play_url_rule(task))
     if task.kind in _LINK_TASKS:
         rules.append(
             _SELECTED_RULE.replace("<max_links>", str(task.max_selected))
@@ -1348,6 +1383,10 @@ def _system_prompt(task: AgentTask, budget: AgentBudget) -> str:
         "为用户请求查找本站可核验的正片播放页，说明页面证据与用户要求的对应关系"
         if task.goal else _TASK_GOAL[task.kind].format(title=task.title)
     )
+    report_example = _REPORT_FORMAT[task.kind]
+    if task.kind == TASK_PLAY and task.min_urls:
+        report_example = ('{"reached": true, "why": "正片正在播放", '
+                          '"selected": [{"url": "当前观察中的完整网址", "why": "可播放正片"}]}')
     return (
         f"你在一个页面内导航，目标是{goal}。\n"
         f"可用工具（每步只能选一个）：\n"
@@ -1361,7 +1400,7 @@ def _system_prompt(task: AgentTask, budget: AgentBudget) -> str:
         f"读原语用来补看回执里被截断的部分：一次只读一块，读完拿到的就是"
         f"那一块；重复读同一块不会得到新信息，还会消耗一步预算。\n"
         f"每步输出且只输出一个 JSON 对象：\n{_WIRE_FORMAT}\n"
-        f"终局格式（done=true 时 report 必填）：\n{_REPORT_FORMAT[task.kind]}\n"
+        f"终局格式（done=true 时 report 必填）：\n{report_example}\n"
         f"- done=false 时 report 必须是 null\n"
         f"- 步数预算 {budget.max_steps} 步，用完就结束\n"
         f"纪律：\n{_rules_of(task)}"
@@ -1589,6 +1628,11 @@ class _Loop:
         :meth:`_maybe_escalate`（只有刚换了更强后端时才发生）。
         """
         for _attempt in range(_MAX_ATTEMPTS):
+            if self._calls_made >= self.budget.max_llm_calls:
+                return self._close_by_page(
+                    reason="llm_calls 预算耗尽", exit_stage="agent.budget",
+                    exit_signal=self._progress_signal(), exit_question=self._exit_question(),
+                )
             self._flush_user()
             result: "ChatResult" = self._backend.chat_messages(self.messages)
             self._record(result)
@@ -1628,9 +1672,18 @@ class _Loop:
                 # done 形态**不校验工具与 ref**：那一轮不执行任何动作，
                 # 工具字段是空壳（契约里它只在 done=false 时有意义）。
                 # 校验它会让「报到了」被自己的工具字段卡住。
-                kind, bad_url = _url_status(
-                    instr.selected, self._seen_hrefs, self.obs
-                )
+                if instr.reached and self.task.kind == TASK_PLAY and self.task.min_urls:
+                    delivered = _play_delivery(instr, self.obs, self.task.min_urls)
+                    if delivered is None:
+                        self._note(_play_url_rule(self.task))
+                        self._consecutive_failures += 1
+                        if self._maybe_escalate() or _attempt == 0:
+                            continue
+                        break
+                    instr = delivered
+                    kind, bad_url = "", ""
+                else:
+                    kind, bad_url = _url_status(instr.selected, self._seen_hrefs, self.obs)
                 if kind == _STALE:
                     # **不反驳、不拒绝、照常收**（2026-11-27）：它确实见过，
                     # 只是当前这页读不出。硬拦的后果是「诚实的放弃」与

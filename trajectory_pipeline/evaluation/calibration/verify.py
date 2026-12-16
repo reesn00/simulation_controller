@@ -59,18 +59,12 @@ L-23）；文件不存在时按其线状态处理：线未定（默认）⇒ 只
 
 from __future__ import annotations
 
-import argparse
 import json
 import pathlib
-import sys
 from typing import Any, Iterable, Mapping, Sequence
 
 from trajectory_pipeline.evaluation.batch import asserts as batch_asserts
-from trajectory_pipeline.evaluation.batch.report import (
-    BATCH_ASSERTS_FILE,
-    BatchReportError,
-    load_batch_asserts,
-)
+from trajectory_pipeline.evaluation.batch.report import BatchReportError, load_batch_asserts
 from trajectory_pipeline.evaluation.calibration.snapshot import (
     DIFF_VERDICTS,
     HARD_DIM,
@@ -81,7 +75,6 @@ from trajectory_pipeline.evaluation.calibration.snapshot import (
     VERDICT_TIER_GAP,
     VERDICT_UNGRADED,
     VERDICTS,
-    load_snapshot,
 )
 from trajectory_pipeline.evaluation.golden.splits import (
     HEADLINE_SPLIT,
@@ -1095,125 +1088,6 @@ def render(report: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
-# --------------------------------------------------------------------------
-# CLI
-# --------------------------------------------------------------------------
-
-
-def _resolve_snapshot(
-    *, path: str, version: int, root: str, side: str
-) -> pathlib.Path:
-    if path and version:
-        raise VerifyError(f"--{side} 与 --{side}-version 只能给一个")
-    if path:
-        p = pathlib.Path(path)
-    elif version:
-        p = pathlib.Path(root) / f"v{version}" / "snapshot.json"
-    else:
-        raise VerifyError(
-            f"要指定 --{side}（快照路径）或 --{side}-version（版本号）"
-        )
-    if not p.exists():
-        raise VerifyError(
-            f"{side} 快照不存在：{p}\n先跑 agreement --version N --emit-disagreements"
-        )
-    return p
-
-
-def main(argv: list[str] | None = None) -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[attr-defined]
-    except (AttributeError, ValueError):
-        pass
-    ap = argparse.ArgumentParser(
-        prog="verify",
-        description=(
-            "内环验证：两轮快照差分 → 净改善 / 无类回归 / 同桶清零 / 回归集 regressed=0"
-        ),
-    )
-    ap.add_argument("--baseline", default="", help="基线快照路径（snapshot.json）")
-    ap.add_argument("--current", default="", help="本轮快照路径（snapshot.json）")
-    ap.add_argument("--baseline-version", type=int, default=0, help="基线版本号")
-    ap.add_argument("--current-version", type=int, default=0, help="本轮版本号")
-    ap.add_argument(
-        "--calibration-root",
-        default=str(DEFAULT_SNAPSHOT_ROOT),
-        help=f"派生快照根（默认 {DEFAULT_SNAPSHOT_ROOT}）",
-    )
-    ap.add_argument(
-        "--class-tolerance",
-        type=float,
-        default=thresholds.value("class_regression_tolerance"),
-        help=(
-            "类回归容差：某类 F1 下降超过它即驳回。默认 0（任何下降都驳回）；"
-            "放宽属阈值变更（D-C6 裁定：**不算** rubric 级变更 ⇒ 不升 rubric "
-            "版本、不进 rubric 变更记录、不设签名门；但阈值改的是 "
-            "evaluation/scorers/thresholds.py 那张唯一真源）"
-        ),
-    )
-    ap.add_argument(
-        "--triage",
-        nargs="*",
-        default=None,
-        help=(
-            "分诊表 JSONL（每行 golden_id / dimension / bucket）。给了它才判「同桶清零」；"
-            "不给则该项记 n/a、不参与判定"
-        ),
-    )
-    ap.add_argument(
-        "--bucket",
-        nargs="*",
-        default=[],
-        help="本次改动针对的桶（配 --triage）；每个都必须清零",
-    )
-    ap.add_argument("--json-out", default="", help="报告落成 JSON")
-    args = ap.parse_args(argv)
-
-    try:
-        b_path = _resolve_snapshot(
-            path=args.baseline, version=args.baseline_version,
-            root=args.calibration_root, side="baseline",
-        )
-        c_path = _resolve_snapshot(
-            path=args.current, version=args.current_version,
-            root=args.calibration_root, side="current",
-        )
-        try:
-            baseline = load_snapshot(b_path)
-            current = load_snapshot(c_path)
-        except (OSError, ValueError) as exc:
-            raise VerifyError(f"读快照失败：{exc}") from exc
-        # 批次级断言与快照同目录、同版本号绑定；不存在 = 本版没产出
-        # （线未定时不算错，线已定时判据自己会驳回）。
-        try:
-            batch_report = load_batch_asserts(
-                c_path.parent / BATCH_ASSERTS_FILE
-            )
-        except BatchReportError as exc:
-            raise VerifyError(f"读批次级断言失败：{exc}") from exc
-        report = analyze(
-            baseline,
-            current,
-            triage=load_triage(args.triage),
-            buckets=args.bucket or (),
-            class_tolerance=args.class_tolerance,
-            batch_asserts_report=batch_report,
-        )
-    except (VerifyError, TriageError) as exc:
-        print(f"错误：{exc}", file=sys.stderr)
-        return 2
-
-    print(render(report))
-    if args.json_out:
-        out = pathlib.Path(args.json_out)
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text(
-            json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8"
-        )
-        print(f"→ 报告已写 {out}")
-    return 0 if report["gate"] == GATE_PASS else 1
-
-
 __all__ = [
     "COUNT_KEYS",
     "CRITERION_FAIL",
@@ -1229,10 +1103,5 @@ __all__ = [
     "diff_entries",
     "index_entries",
     "index_triage",
-    "main",
     "render",
 ]
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

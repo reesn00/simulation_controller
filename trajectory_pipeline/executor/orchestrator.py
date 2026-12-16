@@ -2156,6 +2156,7 @@ class Orchestrator:
                     max_chars=self._cfg.max_chars,
                     title=title,
                     goal=record.user_prompt if record.provenance.get("task_scope") else "",
+                    min_urls=minimum_output_urls(record.provenance.get("output_contract")) or 0,
                     gatekeeper_events=record.gatekeeper_events,
                     # §3.6 账本（A2a-4）：与事件账本同款透传——同一个
                     # list 对象，循环往里 append，这里在收口时统一盖 ts。

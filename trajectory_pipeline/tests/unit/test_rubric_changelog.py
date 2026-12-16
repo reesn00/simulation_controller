@@ -454,52 +454,11 @@ def test_引了卡才印对号():
     assert "核了 3 条" in cl.render_card_verdict(3)
 
 
-def test_真实文档引了卡所以印对号(capsys):
-    """真实文档走 CLI 这条路：v1.3 引了卡 ⇒ 印 ✓ 且核了几条。"""
-    if not cl.DEFAULT_CALIBRATION_ROOT.exists():
-        pytest.skip("没有 calibration 产物（output/pipeline 是产物目录，未入库）")
-    assert cl.main(["check", "--verify-cards"]) == 0
-    out = capsys.readouterr().out
-    assert "✓ 引用的分歧卡全部存在" in out
-    assert "没有任何卡号可核" not in out
-
-
 # ---------------------------------------------------------------------------
 # CLI：0 通过 / 1 驳回 / 2 测不成
 # ---------------------------------------------------------------------------
 
 
-def _write_snap(root, version: int, rubric_version: str, *entries) -> None:
-    d = root / f"v{version}"
-    d.mkdir(parents=True, exist_ok=True)
-    (d / "snapshot.json").write_text(
-        json.dumps(_snap(*entries, rubric_version=rubric_version), ensure_ascii=False),
-        encoding="utf-8",
-    )
-
-
-def test_cli_check通过(capsys):
-    assert cl.main(["check"]) == 0
-    out = capsys.readouterr().out
-    assert f"RUBRIC_VERSION = {cl.RUBRIC_VERSION}" in out
-
-
-def test_cli_audit未列条款不动就通过(tmp_path, capsys):
-    # D-9 不在「1.0 → 1.2」这一段列过的条款里（列过的是 D-1..D-8 / D-10 / G-7）
-    _write_snap(tmp_path, 7, "1.0", ("D-9", "A", "d9", 5))
-    _write_snap(tmp_path, 8, "1.2", ("D-9", "A", "d9", 5), ("D-5", "A", "d5", 5))
-    assert cl.main(["audit", "--before", "7", "--after", "8",
-                    "--calibration-root", str(tmp_path)]) == 0
-    out = capsys.readouterr().out
-    assert "逐位不变" in out
-
-
-def test_cli_audit未列条款动了就驳回(tmp_path, capsys):
-    _write_snap(tmp_path, 7, "1.0", ("D-9", "A", "d9", 5))
-    _write_snap(tmp_path, 8, "1.2", ("D-9", "A", "d9", 4))
-    assert cl.main(["audit", "--before", "7", "--after", "8",
-                    "--calibration-root", str(tmp_path)]) == 1
-    assert "分数动了" in capsys.readouterr().out
 
 
 def test_受检条款一条都没配上就不算通过():
@@ -509,38 +468,3 @@ def test_受检条款一条都没配上就不算通过():
     report = cl.clause_invariance(before, after, changed={"D-5"})
     assert report["ok"] is True, "没有违规条目"
     assert report["measurable"] is False, "但它也没测到任何东西"
-
-
-def test_cli_受检条款一条都没配上就退2(tmp_path, capsys):
-    _write_snap(tmp_path, 7, "1.1", ("D-5", "A", "d5", 3))
-    _write_snap(tmp_path, 8, "1.2", ("D-5", "A", "d5", 5))
-    assert cl.main(["audit", "--before", "7", "--after", "8",
-                    "--calibration-root", str(tmp_path)]) == 2
-    assert "测不成" in capsys.readouterr().err
-
-
-def test_cli_两版rubric相同退2(tmp_path, capsys):
-    _write_snap(tmp_path, 7, "1.2", ("D-2", "A", "d2", 5))
-    _write_snap(tmp_path, 8, "1.2", ("D-2", "A", "d2", 5))
-    assert cl.main(["audit", "--before", "7", "--after", "8",
-                    "--calibration-root", str(tmp_path)]) == 2
-    assert "没有尺子改动" in capsys.readouterr().err
-
-
-def test_cli_缺快照退2(tmp_path, capsys):
-    assert cl.main(["audit", "--before", "7", "--after", "8",
-                    "--calibration-root", str(tmp_path)]) == 2
-    assert "快照不存在" in capsys.readouterr().err
-
-
-def test_cli_快照没rubric版本退2(tmp_path, capsys):
-    for version in (7, 8):
-        d = tmp_path / f"v{version}"
-        d.mkdir(parents=True)
-        (d / "snapshot.json").write_text(
-            json.dumps({"schema_version": "1", "meta": {}, "entries": []}),
-            encoding="utf-8",
-        )
-    assert cl.main(["audit", "--before", "7", "--after", "8",
-                    "--calibration-root", str(tmp_path)]) == 2
-    assert "rubric_version" in capsys.readouterr().err

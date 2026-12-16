@@ -17,25 +17,14 @@
 
 from __future__ import annotations
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 from trajectory_pipeline.evaluation.golden import builder
 
 
 # ── 工具 ────────────────────────────────────────────────────────────
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        try:
-            rc = builder.main(argv)
-        except SystemExit as exc:  # pragma: no cover - argparse 只该在用法错时退
-            rc = int(exc.code or 0)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _dump(path: pathlib.Path, rows: list[dict]) -> None:
@@ -244,7 +233,7 @@ def test_继承式冻结读源版本快照_不读live候选(tmp_path):
     # live 候选写「同一个 id、不同结论」——源版本有快照时它一个字都不该被读
     _dump(root / builder.CANDIDATES_FILE, [_live_traj()])
 
-    rc, out, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 0, err
 
     v8 = root / "v8"
@@ -271,7 +260,7 @@ def test_继承式冻结读源版本快照_不读live候选(tmp_path):
 def test_源版本没有轨迹层且live无轨迹行_不写空文件(tmp_path):
     root = _fixture(tmp_path, with_template=False)
     # live 候选一行都没有（历史版本只有站点行）
-    rc, out, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 0, err
 
     v8 = root / "v8"
@@ -296,7 +285,7 @@ def test_live候选集覆盖不全就退2_不写半份交付层(tmp_path):
     # live 候选只覆盖 T001__r1
     _dump(root / builder.CANDIDATES_FILE, [_live_traj()])
 
-    rc, _, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 2
     assert "覆盖不全" in err
     assert "T002__r2" in err
@@ -310,7 +299,7 @@ def test_交付层与冻结行对不上就退2(tmp_path):
     """模板的 ``code_index`` 找不到对应站点 ⇒ 不写坏交付层。"""
     root = _fixture(tmp_path, with_indices=False, code_index=2)
 
-    rc, _, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 2
     assert "轨迹交付层与冻结行不一致" in err
     assert not (root / "v8").exists()
@@ -344,7 +333,7 @@ def test_头部站点没进冻结集不阻断_记未定(tmp_path):
     ]
     _dump(root / builder.CANDIDATES_FILE, [live])
 
-    rc, _, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 0, err
 
     v8 = root / "v8"
@@ -380,7 +369,7 @@ def test_继承式冻结_源版本已记头部未定_不阻断(tmp_path):
         headline_unresolved=["T001__r1"],
     )
 
-    rc, _, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 0, err
 
     v8 = root / "v8"
@@ -410,7 +399,7 @@ def test_继承式冻结_源版本没记头部未定_快照查不到仍退2(tmp_
         headline_unresolved=[],
     )
 
-    rc, _, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 2
     assert "轨迹交付层与冻结行不一致" in err
     assert not (root / "v8").exists()
@@ -499,12 +488,7 @@ def test_单行回填_新标注站点补进对应档并认出头站(tmp_path):
     """继承式冻结 + ``--backfill-labeled-sites``：新站点进档、头部认得出。"""
     root = _backfill_fixture(tmp_path, cross_split=False)
 
-    rc, out, err = _run(
-        [
-            "--golden-root", str(root), "freeze",
-            "--from-version", "7", "--backfill-labeled-sites",
-        ]
-    )
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, from_version=7, backfill_labeled_sites=True)
     assert rc == 0, err
 
     v8 = root / "v8"
@@ -534,12 +518,7 @@ def test_单行回填_轨迹跨档就拒绝(tmp_path):
     """同一轨迹的站点跨两档 ⇒ 没有唯一目标档 ⇒ 不猜、不冻结。"""
     root = _backfill_fixture(tmp_path, cross_split=True)
 
-    rc, _, err = _run(
-        [
-            "--golden-root", str(root), "freeze",
-            "--from-version", "7", "--backfill-labeled-sites",
-        ]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, backfill_labeled_sites=True)
     assert rc == 2
     assert "跨着" in err
     assert not (root / "v8").exists()
@@ -549,7 +528,7 @@ def test_单行回填_不给flag就不加行(tmp_path):
     """默认契约不变：继承式冻结不读 live 标注，新站点不会自己冒出来。"""
     root = _backfill_fixture(tmp_path, cross_split=False)
 
-    rc, _, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 0, err
 
     v8 = root / "v8"
@@ -562,9 +541,7 @@ def test_单行回填_不给flag就不加行(tmp_path):
 
 def test_单行回填_不配from_version直接报错(tmp_path):
     root = _backfill_fixture(tmp_path, cross_split=False)
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--backfill-labeled-sites"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, backfill_labeled_sites=True)
     assert rc == 2
     assert "--from-version" in err
 
@@ -582,7 +559,7 @@ def test_p2_sample占位行不进站点明细(tmp_path):
         extra_calib=[_placeholder("p2-old")],
         hold_count=2,
     )
-    rc, out, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, out, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 0, err
 
     v8 = root / "v8"

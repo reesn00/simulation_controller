@@ -27,12 +27,12 @@ P1 是**后续所有环节的输入**（gdr 精修、失败归因、Label Studio
 from __future__ import annotations
 
 import json
-import os
 import re
 import uuid
 from pathlib import Path
 from typing import Any
 
+from trajectory_pipeline.common.atomic import write_text_atomic
 from trajectory_pipeline.executor import negative_rules
 from trajectory_pipeline.executor.branches import BRANCH_LABELS
 
@@ -265,6 +265,7 @@ class P1Archive:
 
     def __init__(self, root: Path | None = None, subdir: str = "") -> None:
         self._root = Path(root or DEFAULT_ROOT)
+        self.last_pool_receipt: str | None = None
         if subdir:
             self._root = self._root / subdir
 
@@ -312,6 +313,7 @@ class P1Archive:
         Raises:
             CredentialLeak: 内容命中凭据特征。**不写任何文件**。
         """
+        self.last_pool_receipt = None
         run = run_id or uuid.uuid4().hex[:8]
         record_dict = record.to_json()
         # ── run_id / batch_id 注入(2026-10-19 增量六十一根因修复)──
@@ -347,10 +349,13 @@ class P1Archive:
         # 隔离的是**训练语料**，不是证据本身（与「被反爬拦的 run 照落
         # P1、但不进池」同款处置）。
         if record_dict.get("judgement_trustworthy", True):
-            self._append_negatives(
-                record, task_id=task_id, run_id=run,
-                members=negative_rules.pool_member_keys(record_dict),
+            members = negative_rules.pool_member_keys(record_dict)
+            added = self._append_negatives(
+                record, task_id=task_id, run_id=run, members=members,
             )
+            self.last_pool_receipt = f"eligible={len(members)},added={added}"
+        else:
+            self.last_pool_receipt = "untrusted"
         return path
 
     # ── 负样本池 ──────────────────────────────────────────────────
@@ -463,6 +468,7 @@ class P1Archive:
         return {
             "task_id": task_id,
             "run_id": run_id,
+            **({"batch_id": record.batch_id} if getattr(record, "batch_id", "") else {}),
             "persona_id": provenance.get("persona_id", ""),
             # 与 P1 顶层 ``driver`` 同源（``RunRecord.driver``）——
             # 不另记一份「面」，面是 ``driver`` 的折算结果，不是第二个事实。
@@ -511,15 +517,7 @@ class P1Archive:
         return keys
 
     def _write_text(self, path: Path, payload: str) -> Path:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(path.suffix + ".tmp")
-        try:
-            tmp.write_text(payload, encoding="utf-8")
-            os.replace(tmp, path)          # 同目录内原子替换
-        finally:
-            if tmp.exists():                # replace 失败时别留半个文件
-                tmp.unlink(missing_ok=True)
-        return path
+        return write_text_atomic(path, payload)
 
     def list_runs(self, task_id: str) -> list[Path]:
         return sorted(self._root.glob(f"{task_id}__*.json"))

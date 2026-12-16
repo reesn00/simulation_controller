@@ -23,25 +23,14 @@
    `gate` 读到就退 2（见 ``test_calibration_gate``）。
 """
 
-import io
+from trajectory_pipeline.tests.golden_services import exercise
 import json
 import pathlib
-from contextlib import redirect_stderr, redirect_stdout
 
 from trajectory_pipeline.evaluation.golden import builder
 
 
 # ── 工具 ────────────────────────────────────────────────────
-
-
-def _run(argv: list[str]) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    with redirect_stdout(out), redirect_stderr(err):
-        try:
-            rc = builder.main(argv)
-        except SystemExit as exc:  # pragma: no cover
-            rc = int(exc.code or 0)
-    return rc, out.getvalue(), err.getvalue()
 
 
 def _dump(path: pathlib.Path, rows: list[dict]) -> None:
@@ -148,9 +137,7 @@ def test_继承式冻结把改好的label带进新版本(tmp_path):
             _ann("r1"),
         ],
     )
-    rc, out, _ = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-label"]
-    )
+    rc, out, _ = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_label=True)
     assert rc == 0
     v8 = root / "v8"
     rows = {r["golden_id"]: r for r in _read(v8 / "calibration.jsonl")}
@@ -176,7 +163,7 @@ def test_改label不重切回归集_指纹不变(tmp_path):
         root / builder.ANNOTATIONS_FILE,
         [_ann("g1", label="subscription_wall"), _ann("g2"), _ann("g3"), _ann("g4"), _ann("g5"), _ann("r1")],
     )
-    _run(["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-label"])
+    exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_label=True)
     old_fp = json.loads((root / "v7" / "manifest.json").read_text(encoding="utf-8"))["split"]["regression_fingerprint"]
     new_fp = json.loads((root / "v8" / "manifest.json").read_text(encoding="utf-8"))["split"]["regression_fingerprint"]
     assert new_fp == old_fp  # C-17：回归集一经冻结不得重切
@@ -185,16 +172,14 @@ def test_改label不重切回归集_指纹不变(tmp_path):
 
 
 def test_refresh_label必须配from_version():
-    rc, _, err = _run(["freeze", "--refresh-label"])
+    rc, _, err = exercise(builder.run_freeze, refresh_label=True, golden_root=builder.GOLDEN_ROOT)
     assert rc == 2
     assert "--from-version" in err
 
 
 def test_label没变时退2(tmp_path):
     root = _fixture(tmp_path)  # annotations 的 label 与冻结行完全一致（都是 success）
-    rc, _, err = _run(
-        ["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-label"]
-    )
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_label=True)
     assert rc == 2
     assert "没有需要重挂的 label" in err
     assert not (root / "v8").exists()  # 没白耗一个版本号
@@ -207,7 +192,7 @@ def test_重挂后仍然逐行可比(tmp_path):
         root / builder.ANNOTATIONS_FILE,
         [_ann("g1", label="subscription_wall"), _ann("g2"), _ann("g3"), _ann("g4"), _ann("g5"), _ann("r1")],
     )
-    _run(["--golden-root", str(root), "freeze", "--from-version", "7", "--refresh-label"])
+    exercise(builder.run_freeze, golden_root=root, from_version=7, refresh_label=True)
     for split in ("calibration", "holdout", "regression"):
         old = _read(root / "v7" / f"{split}.jsonl")
         new = _read(root / "v8" / f"{split}.jsonl")
@@ -221,7 +206,7 @@ def test_没加refresh_label时label不跟着走(tmp_path):
         root / builder.ANNOTATIONS_FILE,
         [_ann("g1", label="subscription_wall"), _ann("g2"), _ann("g3"), _ann("g4"), _ann("g5"), _ann("r1")],
     )
-    rc, _, err = _run(["--golden-root", str(root), "freeze", "--from-version", "7"])
+    rc, _, err = exercise(builder.run_freeze, golden_root=root, from_version=7)
     assert rc == 0
     rows = _read(root / "v8" / "calibration.jsonl")
     assert rows[0]["golden"]["label"] == "success"  # 改好的 label 没跟过来

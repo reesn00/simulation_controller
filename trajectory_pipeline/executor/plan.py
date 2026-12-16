@@ -131,6 +131,12 @@ class LoadedPlan:
     #: 分得开**——哪怕它们的任务 id 一样、文件名也一样。
     batch_id: str = ""
 
+    def require_batch(self, expected: str) -> str:
+        """Strict entry point for an identified batch. Never infer identity from source."""
+        if not self.batch_id or self.batch_id != expected:
+            raise PlanError("计划 batch_id 缺失或与运行批次不一致")
+        return self.batch_id
+
     @property
     def total_in_file(self) -> int:
         """文件里原本有多少条。**不等于** ``len(tasks)``。"""
@@ -242,10 +248,7 @@ def load_plan(path: Path | str, *, include_unrewritten: bool = False) -> LoadedP
     """读 ``gen --out`` 的产物。"""
     p = Path(path)
     if not p.exists():
-        raise PlanError(
-            f"找不到执行计划 {p}；先跑：python -m trajectory_pipeline.executor.cli "
-            f"gen -n <条数> --out {p}"
-        )
+        raise PlanError(f"找不到执行计划 {p}，请核对 sample 阶段的产物路径")
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
     except ValueError as exc:

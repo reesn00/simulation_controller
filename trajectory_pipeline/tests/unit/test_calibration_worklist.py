@@ -19,7 +19,6 @@
 冲突路径由本文件用假规则覆盖（真数据里没有两条规则同时命中的卡）。
 """
 
-import io
 import json
 
 import pytest
@@ -402,7 +401,7 @@ def test_带scene的工作表照样能导入(tmp_path):
     assert out["added"] == 1
 
 
-# ── 6. 汇总与 CLI 三态 ──────────────────────────────────
+# ── 6. 分诊汇总 ──────────────────────────────────
 
 
 def test_覆盖率与接受改判分开记():
@@ -442,114 +441,6 @@ def test_对不上卡的分诊行单独报_不参与覆盖率():
     )
     assert stats["triaged"] == 0
     assert stats["unmatched_triage"] == ["旧版本行:d10"]
-
-
-def _main(argv) -> tuple[int, str]:
-    out = io.StringIO()
-    import contextlib
-
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
-        rc = worklist.main(argv)
-    return rc, out.getvalue()
-
-
-def _fixture(tmp_path, cards=None) -> dict:
-    """一份最小冻结档 + 分歧卡，摆成 agreement 会摆的样子。"""
-    golden = tmp_path / "golden"
-    vdir = golden / "v7"
-    vdir.mkdir(parents=True)
-    row = _row()
-    row["__split__"] = "calibration"
-    _write(vdir / "calibration.jsonl", [row])
-    out = tmp_path / "calib"
-    out.mkdir()
-    _write(out / "v7" / "disagreements.jsonl", cards if cards is not None else [_card()])
-    return {"golden": str(golden), "out": str(out)}
-
-
-def test_CLI_build产出两份文件_且工作表不覆盖(tmp_path):
-    paths = _fixture(tmp_path)
-    rc, out = _main(
-        ["build", "--version", "7", "--out", paths["out"], "--golden-root", paths["golden"]]
-    )
-    assert rc == 0
-    work = worklist.worklist_path(paths["out"], 7)
-    sheet = worklist.worksheet_path(paths["out"], 7)
-    assert work.exists() and sheet.exists()
-    sheet.write_text('{"人工":"填到一半"}\n', encoding="utf-8")
-
-    rc, out = _main(
-        ["build", "--version", "7", "--out", paths["out"], "--golden-root", paths["golden"]]
-    )
-    assert rc == 0
-    assert "不覆盖" in out
-    assert "填到一半" in sheet.read_text(encoding="utf-8")
-
-
-def test_CLI_build缺卡就退2(tmp_path):
-    paths = _fixture(tmp_path)
-    (worklist.cards_path(paths["out"], 7)).unlink()
-    rc, _ = _main(
-        ["build", "--version", "7", "--out", paths["out"], "--golden-root", paths["golden"]]
-    )
-    assert rc == 2
-
-
-def test_CLI_build产出尺子_且工作表每行带scene(tmp_path):
-    """人填的那张表里必须有现场；尺子（D-4 / D-5）另外落一份。"""
-    paths = _fixture(tmp_path)
-    rc, out = _main(
-        ["build", "--version", "7", "--out", paths["out"], "--golden-root", paths["golden"]]
-    )
-    assert rc == 0
-    clauses = worklist.clauses_path(paths["out"], 7)
-    assert clauses.exists()
-    text = clauses.read_text(encoding="utf-8")
-    assert "## D-4" in text and "## D-5" in text and "## D-10" in text
-    sheet = worklist.worksheet_path(paths["out"], 7)
-    rows = [json.loads(x) for x in sheet.read_text(encoding="utf-8").splitlines() if x.strip()]
-    assert rows and "scene" in rows[0]
-    # 存档不在（夹具没造 P1）⇒ 明说读不到，**不是**给空读数
-    assert rows[0]["scene"]["found"] is False
-    assert rows[0]["scene"]["status"] == "not_found"
-    assert rows[0]["scene"]["note"]
-
-
-def test_CLI_status_未满退1_全覆盖退0(tmp_path):
-    paths = _fixture(tmp_path)
-    _main(["build", "--version", "7", "--out", paths["out"],
-           "--golden-root", paths["golden"]])
-    triage_file = tmp_path / "triage.jsonl"
-    _write(triage_file, [])
-    rc, out = _main(["status", "--version", "7", "--out", paths["out"],
-                     "--triage", str(triage_file)])
-    assert rc == 1 and "0/1 = 0%" in out
-
-    _write(triage_file, [{"golden_id": "P000__r1__h", "dimension": HARD_DIM,
-                          "bucket": "evidence_missing", "triage_by": "owner",
-                          "triage_evidence": "采集层自述降级"}])
-    rc, out = _main(["status", "--version", "7", "--out", paths["out"],
-                     "--triage", str(triage_file)])
-    assert rc == 0 and "1/1 = 100%" in out
-
-
-def test_CLI_status显式给的分诊档不存在就退2(tmp_path):
-    paths = _fixture(tmp_path)
-    _main(["build", "--version", "7", "--out", paths["out"],
-           "--golden-root", paths["golden"]])
-    rc, _ = _main(["status", "--version", "7", "--out", paths["out"],
-                   "--triage", str(tmp_path / "没有这份.jsonl")])
-    assert rc == 2
-
-
-def test_CLI_status缺省分诊档不存在按0覆盖算_但仍然退1(tmp_path, monkeypatch):
-    paths = _fixture(tmp_path)
-    _main(["build", "--version", "7", "--out", paths["out"],
-           "--golden-root", paths["golden"]])
-    monkeypatch.setattr(triage, "DEFAULT_TRIAGE_FILE", tmp_path / "还不存在.jsonl")
-    rc, out = _main(["status", "--version", "7", "--out", paths["out"]])
-    assert rc == 1
-    assert "覆盖率按 0 算" in out
 
 
 # ── 7. 真数据读数（v7 冻结档在就核对，不在就跳过）──────────

@@ -15,7 +15,6 @@
 `verify.analyze` / `gate` 也吃同一套校验（不是只在校验 CLI 那一侧）——见最后一节。
 """
 
-import io
 import json
 
 import pytest
@@ -42,15 +41,6 @@ def _write(path, rows) -> None:
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows),
         encoding="utf-8",
     )
-
-
-def _main(argv) -> tuple[int, str, str]:
-    out, err = io.StringIO(), io.StringIO()
-    import contextlib
-
-    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-        rc = triage.main(argv)
-    return rc, out.getvalue(), err.getvalue()
 
 
 # ── 1. 桶表：封闭集与推导 ───────────────────────────────────
@@ -280,46 +270,6 @@ def test_写盘前就拒_不留下半截文件(tmp_path):
 
 
 # ── 6. CLI ─────────────────────────────────────────────────
-
-
-def test_check_缺省档不存在退2(tmp_path, monkeypatch):
-    monkeypatch.setattr(triage, "DEFAULT_TRIAGE_FILE", tmp_path / "none.jsonl")
-    rc, _, err = _main(["check"])
-    assert rc == 2
-    assert "不存在" in err
-
-
-def test_check_合法退0并打印桶分布(tmp_path):
-    p = tmp_path / "triage.jsonl"
-    _write(p, [_row(), _row(golden_id="B__r1__h", bucket=buckets.BUCKET_GOLD_DEFECT,
-                            triage_evidence="标注员读错尺子，能指到 B-3")])
-    rc, out, _ = _main(["check", str(p)])
-    assert rc == 0
-    assert "共 2 行" in out
-    assert "（只能人填）" in out
-
-
-def test_add_默认dryrun打印不落盘(tmp_path):
-    p = tmp_path / "triage.jsonl"
-    rc, out, _ = _main([
-        "add", "--golden-id", "P000__r1__h", "--dimension", "d10",
-        "--bucket", buckets.BUCKET_EVALUATOR_LOGIC, "--by", "owner",
-        "--evidence", "按明写条款应得另一个值", "--path", str(p),
-    ])
-    assert rc == 0
-    assert "dry-run" in out
-    assert not p.exists()
-
-
-def test_add_机器身份退2(tmp_path):
-    p = tmp_path / "triage.jsonl"
-    rc, _, err = _main([
-        "add", "--golden-id", "P000__r1__h", "--dimension", "d10",
-        "--bucket", buckets.BUCKET_RUBRIC_MISSING, "--by", "agent",
-        "--evidence", "准则没写这种形态", "--path", str(p),
-    ])
-    assert rc == 2
-    assert "只能写建议值" in err
 
 
 # ── 7. 同一套校验也守在 verify / gate 的 API 上 ───────────────

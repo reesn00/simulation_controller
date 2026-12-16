@@ -12,7 +12,6 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from trajectory_pipeline.evaluation.scout import cli as scout_cli
 from trajectory_pipeline.evaluation.scout import io as scout_io
 
 
@@ -118,46 +117,3 @@ class Test整批透传:
         ]
         assert len(quarantine) == 1
         assert quarantine[0]["outcome_branch"] == "player_unverified"
-
-
-class TestCLI建客户端:
-    def test_dry_run用env客户端(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(scout_io, "list_p2_samples",
-                            lambda root: [_p2_row(tmp_path)])
-        monkeypatch.setattr(scout_io, "_resolve_sample",
-                            lambda p2, root: _fake_sample())
-        seen = {}
-
-        def fake_score_one(unit, *, llm_client=None, **kwargs):
-            seen["client"] = llm_client
-            return [{"dimension": d, "score": 5, "is_veto": False,
-                     "reasons": []} for d in ("d2", "d4", "d5", "d6")]
-
-        monkeypatch.setattr(scout_io, "_score_one", fake_score_one)
-        monkeypatch.setenv("TRAJECTORY_LLM_BASE_URL", "http://127.0.0.1:9/v1")
-        monkeypatch.setenv("TRAJECTORY_LLM_MODEL", "test-model")
-
-        rc = scout_cli.main([
-            "run", "--p2-root", str(tmp_path),
-            "--out", str(tmp_path / "out"), "--dry-run",
-        ])
-        assert rc == 0
-        assert seen["client"] is not None
-
-    def test_没配env时警告后继续(self, tmp_path, monkeypatch, capsys):
-        monkeypatch.setattr(scout_io, "list_p2_samples", lambda root: [])
-        rc = scout_cli.main([
-            "run", "--p2-root", str(tmp_path),
-            "--out", str(tmp_path / "out"), "--dry-run",
-        ])
-        assert rc == 0
-        assert "未配置 TRAJECTORY_LLM_*" in capsys.readouterr().err
-
-    def test_半配env退2(self, tmp_path, monkeypatch, capsys):
-        monkeypatch.setenv("TRAJECTORY_LLM_BASE_URL", "http://127.0.0.1:9/v1")
-        rc = scout_cli.main([
-            "run", "--p2-root", str(tmp_path),
-            "--out", str(tmp_path / "out"), "--dry-run",
-        ])
-        assert rc == 2
-        assert "LLM 配置错误" in capsys.readouterr().err
